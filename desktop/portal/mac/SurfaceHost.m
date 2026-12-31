@@ -313,11 +313,11 @@ static NSSize logicalSize(NSDictionary *d){
     return NSMakeSize(w,h);
 }
 @interface PortalWindow : NSWindow
-@property(nonatomic) BOOL popup;
+@property(nonatomic) BOOL popup, nonActivating;
 @end
 @implementation PortalWindow
-- (BOOL)canBecomeKeyWindow {return !self.popup;}
-- (BOOL)canBecomeMainWindow {return !self.popup;}
+- (BOOL)canBecomeKeyWindow {return !self.popup && !self.nonActivating;}
+- (BOOL)canBecomeMainWindow {return !self.popup && !self.nonActivating;}
 @end
 @interface Surface : NSView <NSWindowDelegate> {
     BOOL mods[128];
@@ -355,13 +355,13 @@ static NSSize logicalSize(NSDictionary *d){
 @property(nonatomic) unsigned key, session;
 @property(nonatomic,strong) NSCursor *pointerShape;
 @property(nonatomic) long long sequence, pending, newest;
-@property(nonatomic) BOOL popup,clientFrame,subsurface,awaitingParent,grabbed;
+@property(nonatomic) BOOL popup,clientFrame,subsurface,awaitingParent,grabbed,nonActivating;
 @property(nonatomic,strong) NSData *lastMetadata;
 @property(nonatomic,strong) NSDictionary *lastApplied;
 @property(nonatomic) BOOL metadataPresented;
 -(void)apply:(NSDictionary *)d parent:(Surface *)owner;
 @property(nonatomic,strong) NSWindow *shell;
-- (void)open:(NSSize)size index:(int)index;
+- (void)open:(NSSize)size index:(int)index canActivate:(BOOL)canActivate;
 - (BOOL)present:(NSData *)pixels size:(NSSize)size dmaSequence:(uint32_t)token;
 @end
 // The pointer image of the Linux client under the mouse, nil for the arrow.
@@ -695,7 +695,7 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
     (void)n;
     if(mode.busy!=TXEnter && mode.busy!=TXLeave)[self resized];
 }
-- (void)open:(NSSize)size index:(int)index {
+- (void)open:(NSSize)size index:(int)index canActivate:(BOOL)canActivate {
     extent=size;lastLogical=size;
     opaqueBundle=[bridgeField(NSBundle.mainBundle, @"OpaqueSurface") boolValue];
     dispatch_queue_attr_t attr=dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0);
@@ -710,19 +710,24 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
     self.layer=metal;self.wantsLayer=YES;
     if(_subsurface){self.autoresizingMask=NSViewMinYMargin;return;}
     NSRect f=NSMakeRect(0,0,size.width,size.height);
-    NSWindowStyleMask style=(_popup || _clientFrame) ? NSWindowStyleMaskBorderless : NSWindowStyleMaskTitled;
+    NSWindowStyleMask style=(_popup || _clientFrame || _nonActivating) ? NSWindowStyleMaskBorderless : NSWindowStyleMaskTitled;
     // Client-decorated top levels still need the AppKit capabilities.
-    if(!_popup)style|=NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable;
+    if(!_popup && !_nonActivating)style|=NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable;
     PortalWindow *window=[[PortalWindow alloc] initWithContentRect:f styleMask:style backing:NSBackingStoreBuffered defer:NO];
     window.popup=_popup;
+    window.nonActivating=_nonActivating;
+    if(_nonActivating){
+        passThrough=YES;
+        window.ignoresMouseEvents=YES;
+    }
     _shell=window;
-    if(_popup)window.collectionBehavior=NSWindowCollectionBehaviorFullScreenAuxiliary;
+    if(_popup || _nonActivating)window.collectionBehavior=NSWindowCollectionBehaviorFullScreenAuxiliary;
     else window.collectionBehavior=NSWindowCollectionBehaviorFullScreenPrimary;
     if([bridgeField(NSBundle.mainBundle, @"Dark") boolValue])
         _shell.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    _shell.opaque=(blur==0 && !_popup && !_clientFrame);
+    _shell.opaque=(blur==0 && !_popup && !_clientFrame && !_nonActivating);
     _shell.backgroundColor=(blur>0?[NSColor colorWithCalibratedWhite:0.12 alpha:0.08]:NSColor.windowBackgroundColor);
-    if(_popup || _clientFrame){
+    if(_popup || _clientFrame || _nonActivating){
         _shell.backgroundColor=NSColor.clearColor;_shell.hasShadow=NO;
     }else _shell.titlebarSeparatorStyle=NSTitlebarSeparatorStyleNone;
     _shell.releasedWhenClosed=NO; _shell.title=fixedTitle ?: name; _shell.acceptsMouseMovedEvents=YES;
@@ -733,15 +738,24 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
     NSRect screen=display.visibleFrame, desktop=display.frame, outer=_shell.frame;
     // Explicit coordinates apply to the outer frame. Preserve centering on
     // unspecified axes and the existing cascade for additional top levels.
+    // Clamp non-explicit top edges to visibleFrame so full-height borderless
+    // toplevels never overlap the macOS menu bar.
     CGFloat x=left ? NSMinX(desktop)+left.integerValue : round(NSMidX(screen)-NSWidth(outer)*.5);
     CGFloat y=top ? NSMaxY(desktop)-top.integerValue-NSHeight(outer) : round(NSMidY(screen)-NSHeight(outer)*.5);
-    [_shell setFrameOrigin:NSMakePoint(x+index*18,y-index*18)];
-    [_shell makeFirstResponder:self];
+    NSPoint origin=NSMakePoint(x+index*18,y-index*18);
+    if(!top && NSHeight(screen)>0 && origin.y+NSHeight(outer)>NSMaxY(screen))
+        origin.y=NSMaxY(screen)-NSHeight(outer);
+    [_shell setFrameOrigin:origin];
+    if(!_nonActivating)[_shell makeFirstResponder:self];
     if(_popup)return;
-    if(foreground && (sessionWindows || index==0 || NSApp.active)) {
+    if(_nonActivating){
+        if(NSApp.active)[_shell orderFront:nil];
+        return;
+    }
+    if(foreground && (sessionWindows || canActivate)) {
         [_shell makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];
     } else {
-        [_shell orderFront:nil];
+        [_shell orderBack:nil];
     }
     fprintf(stderr,"outer id=%u left=%.0f top=%.0f width=%.0f height=%.0f foreground=%d\n",_key,
             NSMinX(_shell.frame)-NSMinX(desktop),NSMaxY(desktop)-NSMaxY(_shell.frame),
@@ -800,15 +814,26 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
             frame.origin.y=MAX(NSMinY(bounds),MIN(frame.origin.y,NSMaxY(bounds)-size.height));
         }
         if(!NSEqualRects(frame,_shell.frame))[_shell setFrame:frame display:YES];
-        if(!_shell.visible)[_shell orderFront:nil];
+        if(!_shell.visible && NSApp.active)[_shell orderFront:nil];
         return;
+    }
+    BOOL pt=[d[@"pass_through"] boolValue];
+    if(pt!=_nonActivating){
+        _nonActivating=pt;
+        passThrough=pt;
+        _shell.ignoresMouseEvents=pt;
+        if([_shell isKindOfClass:PortalWindow.class])((PortalWindow *)_shell).nonActivating=pt;
     }
     if(!NSEqualSizes(lastLogical,size) && !self.inLiveResize && !resizeEdges && !mode.busy && !mode.full && !mode.zoom &&
        ![d[@"fullscreen"] boolValue] && ![d[@"maximized"] boolValue] && !NSEqualSizes(size,self.bounds.size)){
         adjusting=YES;
         NSRect old=_shell.frame;
         [_shell setContentSize:size];
-        [_shell setFrameTopLeftPoint:NSMakePoint(NSMinX(old),NSMaxY(old))];
+        CGFloat topY=NSMaxY(old);
+        NSScreen *scr=_shell.screen ?: NSScreen.mainScreen;
+        if(!top && scr && NSHeight(scr.visibleFrame)>0 && topY>NSMaxY(scr.visibleFrame))
+            topY=NSMaxY(scr.visibleFrame);
+        [_shell setFrameTopLeftPoint:NSMakePoint(NSMinX(old),topY)];
         adjusting=NO;
     }
     lastLogical=size;
@@ -1425,11 +1450,14 @@ static BOOL fastSameMetaExtractSeq(NSData *prev, NSData *curr, long long *outSeq
                 windows[identifier]=view; view.key=key;view.session=session;
                 view.popup=[d[@"popup"] boolValue];view.clientFrame=[d[@"client_frame"] boolValue];
                 view.subsurface=[d[@"subsurface"] boolValue];
+                view.nonActivating=!view.popup && !view.subsurface && [d[@"pass_through"] boolValue];
                 if(timer && windows.count==1)
                     timer.fireDate=[NSDate dateWithTimeIntervalSinceNow:1./displayRefreshRate()];
-                [view open:logicalSize(d) index:(int)windows.count-1];
+                BOOL canActivate=!mapped || NSApp.active;
+                [view open:logicalSize(d) index:(int)windows.count-1 canActivate:canActivate];
                 [view apply:d parent:parent];view.lastApplied=d;view.lastMetadata=json;
-                mapped=YES;emptySince=0;
+                if(!view.nonActivating)mapped=YES;
+                emptySince=0;
             }
             if([view present:pixels size:size dmaSequence:dma?(uint32_t)seq:0]){
                 view.sequence=seq;

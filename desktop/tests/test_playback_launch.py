@@ -152,6 +152,25 @@ class PlaybackLaunch(unittest.TestCase):
         self.assertNotIn("PULSE_SINK", self.env)
         self.assertNotIn("PIPEWIRE_CONFIG_NAME", self.env)
 
+    def test_empty_pipewire_conf_d_still_sets_config(self):
+        self.ready()
+        self.acknowledge()
+        empty_dir = Path(self.env["HOME"]) / ".config/pipewire/client.conf.d"
+        empty_dir.mkdir(parents=True)
+        with mock.patch.object(Path, "exists", lambda p: p == empty_dir):
+            self.prepare()
+        self.assertIn("PIPEWIRE_CONFIG_NAME", self.env)
+
+    def test_nonempty_pipewire_conf_d_skips_override(self):
+        self.ready()
+        self.acknowledge()
+        conf_dir = Path(self.env["HOME"]) / ".config/pipewire/client.conf.d"
+        conf_dir.mkdir(parents=True)
+        (conf_dir / "10-custom.conf").write_text("# user override\n")
+        with mock.patch.object(Path, "exists", lambda p: p == conf_dir):
+            self.prepare()
+        self.assertNotIn("PIPEWIRE_CONFIG_NAME", self.env)
+
 
 if __name__ == "__main__":
     unittest.main()

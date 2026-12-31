@@ -5,6 +5,7 @@ import argparse
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -164,6 +165,18 @@ XWAYLAND0 connected primary 1536x864+0+0
         self.assertEqual(launcher.surface_ram_mb(16384), 4096)
         with patch.dict("os.environ", TUX_SURFACE_RAM_MB="3072"):
             self.assertEqual(launcher.surface_ram_mb(8151), 3072)
+
+    def test_igpu_memory_mb_reads_gtt_for_amd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp)
+            dev = drm / "renderD128/device"
+            dev.mkdir(parents=True)
+            (dev / "mem_info_gtt_total").write_text(str(7612 << 20) + "\n")
+            selected = {"TUX_GPU_VENDOR": "amd", "TUXINTOSH_RENDER_NODE": "/dev/dri/renderD128"}
+            mib = launcher.igpu_memory_mb(selected, drm=drm)
+            self.assertEqual(mib, 6144)
+            self.assertEqual(launcher.surface_ram_mb(mib), 2048)
+            self.assertIsNone(launcher.igpu_memory_mb({"TUX_GPU_VENDOR": "nvidia"}, drm=drm))
 
 
 if __name__ == "__main__":
