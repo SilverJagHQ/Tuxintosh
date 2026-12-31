@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import socket
 import struct
@@ -162,6 +163,54 @@ def encode_report(report):
         report["charge"],
         report["cycles"],
     )
+
+
+def clear_stale_battery_warning(root, serial="TUXBATTERY001"):
+    """Remove persisted powerd BatteryWarn entries for the synthetic serial.
+
+    Earlier builds reported iOS-style MaxCapacity=100 alongside DesignCapacity
+    in mAh, causing x86_64 powerd to latch a false 'Service Recommended'
+    warning in com.apple.PowerManagement.<UUID>.plist.
+    """
+    prefs = Path(root) / "Library/Preferences"
+    if not prefs.is_dir():
+        return 0
+    cleaned = 0
+    for path in prefs.glob("com.apple.PowerManagement.*.plist"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            data = plistlib.loads(path.read_bytes())
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        warn = data.get("BatteryWarn")
+        if not isinstance(warn, dict) or serial not in warn:
+            continue
+        warn = dict(warn)
+        warn.pop(serial, None)
+        if warn:
+            data["BatteryWarn"] = warn
+        else:
+            data.pop("BatteryWarn", None)
+        try:
+            raw = plistlib.dumps(data, fmt=plistlib.FMT_BINARY)
+            tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+            try:
+                os.fchmod(fd, 0o644)
+                os.write(fd, raw)
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
+            cleaned += 1
+        except OSError:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return cleaned
 
 
 def parent_alive(pid):
