@@ -109,6 +109,50 @@ def read_host_sink(wpctl):
     return vol, '[MUTED]' in out
 
 
+def _device_state_path():
+    base = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    if not base.is_absolute():
+        base = Path.home() / '.local/state'
+    return base / 'tuxintosh-session' / 'device-state.json'
+
+
+def _persist_speaker_state(vol, mute):
+    """Persist speaker volume/mute into tuxintosh-session device-state.json."""
+    path = _device_state_path()
+    try:
+        state = {}
+        if path.is_file() and not path.is_symlink():
+            raw = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(raw, dict):
+                for key in ('mic_muted', 'speaker_muted', 'touchpad_disabled'):
+                    if isinstance(raw.get(key), bool):
+                        state[key] = raw[key]
+                old_vol = raw.get('speaker_volume')
+                if type(old_vol) in (int, float) and math.isfinite(old_vol) and 0.0 <= float(old_vol) <= 1.0:
+                    state['speaker_volume'] = round(float(old_vol), 4)
+        new_vol = round(max(0.0, min(1.0, float(vol))), 4)
+        new_mute = bool(mute)
+        if state.get('speaker_volume') == new_vol and state.get('speaker_muted') == new_mute:
+            return
+        state['speaker_volume'] = new_vol
+        state['speaker_muted'] = new_mute
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = path.parent / ('.device-state-' + secrets.token_hex(6))
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                json.dump(state, handle, indent=2, sort_keys=True)
+                handle.write('\n')
+                handle.flush()
+                os.fchmod(handle.fileno(), 0o600)
+            os.replace(tmp, path)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+    except (OSError, ValueError):
+        pass
+
+
 def apply_host_sink(wpctl, vol, mute):
     vol = max(0.0, min(1.0, float(vol)))
     try:
@@ -317,22 +361,36 @@ def main():
                 if cur is not None and (host_state is None
                                         or abs(cur[0] - host_state[0]) > 0.004
                                         or cur[1] != host_state[1]):
+                    had_state = host_state is not None
                     host_state = cur
                     payload = (f'{{"v":1,"volume":{cur[0]:.6f},"mute":'
                                f'{"true" if cur[1] else "false"}}}\n').encode('ascii')
                     _write_guest_file(box, 'host-sound.json', payload)
+                    if had_state:
+                        _persist_speaker_state(cur[0], cur[1])
                 # 2. macOS Control Center Sound slider -> Host PipeWire sink
                 try:
                     s = os.stat('sound.json', dir_fd=box, follow_symlinks=False)
                     changed = s.st_ino, s.st_mtime_ns, s.st_ctime_ns
                     if last != changed:
                         gvol, gmute = read_sound_state(box)
+                        was_unseeded = last is None
                         last = changed
-                        if (host_state is None
+                        if was_unseeded:
+                            # First sound.json after boot reflects CoreAudio's default before
+                            # host-sound.json settles. Never overwrite PipeWire from it; push
+                            # the host volume back into the guest instead.
+                            if host_state is not None and (
+                                    abs(gvol - host_state[0]) > 0.006 or gmute != host_state[1]):
+                                payload = (f'{{"v":1,"volume":{host_state[0]:.6f},"mute":'
+                                           f'{"true" if host_state[1] else "false"}}}\n').encode('ascii')
+                                _write_guest_file(box, 'host-sound.json', payload)
+                        elif (host_state is None
                                 or abs(gvol - host_state[0]) > 0.006
                                 or gmute != host_state[1]):
                             host_state = (gvol, gmute)
                             apply_host_sink(wpctl, gvol, gmute)
+                            _persist_speaker_state(gvol, gmute)
                 except (ValueError, OSError, RecursionError):
                     pass
                 gain = 1.0

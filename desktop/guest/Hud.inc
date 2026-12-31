@@ -220,6 +220,8 @@ static NSColor *txHudColor(NSString *name) {
     _lastIno=fst.st_ino;
     _lastMtime=fst.st_mtimespec;
     _hasLast=YES;
+    time_t now=time(NULL);
+    if(now>0 && fst.st_mtimespec.tv_sec>0 && (now-fst.st_mtimespec.tv_sec)>3)return;
     NSData *raw=[NSData dataWithBytes:buf length:(NSUInteger)n];
     id obj=[NSJSONSerialization JSONObjectWithData:raw options:0 error:nil];
     if(![obj isKindOfClass:NSDictionary.class])return;
@@ -227,6 +229,15 @@ static NSColor *txHudColor(NSString *name) {
 }
 
 - (void)start {
+    if(_directory>=0){
+        struct stat st;
+        if(!fstatat(_directory,"host-hud.json",&st,AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode)){
+            _lastDev=st.st_dev;
+            _lastIno=st.st_ino;
+            _lastMtime=st.st_mtimespec;
+            _hasLast=YES;
+        }
+    }
     [NSTimer scheduledTimerWithTimeInterval:.08 target:self selector:@selector(poll) userInfo:nil repeats:YES];
 }
 @end

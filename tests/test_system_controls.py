@@ -369,6 +369,28 @@ class TestGenericAppLaunch(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stderr)
             subprocess.run([str(binary)], check=True)
 
+    def test_bridge_cleans_stale_hud_and_audio_files(self):
+        files = set(BRIDGE["FILES"])
+        for name in ("host-hud.json", ".hud-stage", "host-sound.json", "host-mixer"):
+            self.assertIn(name, files)
+
+    def test_device_state_persists_speaker_volume(self):
+        dev = runpy.run_path(str(ROOT / "session/device_state.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "device-state.json"
+            dev["save_state"]({"mic_muted": True, "touchpad_disabled": True}, sp)
+            dev["save_speaker_volume"](0.72, muted=False, path=sp)
+            loaded = dev["load_state"](sp)
+            self.assertEqual(loaded["speaker_volume"], 0.72)
+            self.assertFalse(loaded["speaker_muted"])
+            self.assertTrue(loaded["mic_muted"])
+            self.assertTrue(loaded["touchpad_disabled"])
+            # Reject invalid volume values without dropping valid booleans
+            dev["save_state"]({"speaker_volume": float("nan"), "mic_muted": False}, sp)
+            loaded = dev["load_state"](sp)
+            self.assertNotIn("speaker_volume", loaded)
+            self.assertFalse(loaded["mic_muted"])
+
 
 if __name__ == "__main__":
     unittest.main()

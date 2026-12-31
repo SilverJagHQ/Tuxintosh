@@ -1306,6 +1306,7 @@ def main():
                                 dev_api['adjust_volume'](5, mgr.env)
                                 pct, muted = _wpctl_read_volume('@DEFAULT_AUDIO_SINK@', mgr.env)
                                 if pct is not None:
+                                    dev_api['save_speaker_volume'](pct / 100.0, muted=muted, path=sp)
                                     _hud('Volume', 'Muted' if muted else f'{pct}%', icon='volume',
                                          level=pct / 100.0, accent='red' if muted else 'blue',
                                          muted=muted, env=mgr.env)
@@ -1313,6 +1314,7 @@ def main():
                                 dev_api['adjust_volume'](-5, mgr.env)
                                 pct, muted = _wpctl_read_volume('@DEFAULT_AUDIO_SINK@', mgr.env)
                                 if pct is not None:
+                                    dev_api['save_speaker_volume'](pct / 100.0, muted=muted, path=sp)
                                     _hud('Volume', 'Muted' if muted else f'{pct}%', icon='volume',
                                          level=pct / 100.0, accent='red' if muted else 'blue',
                                          muted=muted, env=mgr.env)
