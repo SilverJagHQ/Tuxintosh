@@ -1089,7 +1089,13 @@ void add_battery() {
       if (kv.first == kBhmKey) { exists = true; break; }
     if (!exists) {
       const long long now_sec = static_cast<long long>(time(nullptr));
-      char json_buf[320];
+      const long long ts = now_sec > 0 ? now_sec : 1798740000LL;
+      // Intel x86_64 powerd loads ncc/nccAvg/fccDaySampleAvg (and *Alt) into a
+      // zero-initialized struct and computes (ncc + ceil(200 / DesignCapacity * 100));
+      // if missing (0), that evaluates <= 79 and immediately trips Bit 20
+      // (Battery Service State = 1 -> ControlCenter "Service Recommended").
+      // Using 96 keeps the sum cleanly in (79, 150) across all real battery sizes.
+      char json_buf[512];
       snprintf(json_buf, sizeof(json_buf),
                "{\"version\":1,"
                "\"Battery Serial\":\"%s\","
@@ -1097,11 +1103,21 @@ void add_battery() {
                "\"Battery Service State\":0,"
                "\"Maximum Capacity Percent\":100,"
                "\"CycleCount\":0,"
+               "\"ncc\":96,"
+               "\"nccAlt\":96,"
+               "\"nccAvg\":96,"
+               "\"nccAvgAlt\":96,"
+               "\"fccDaySampleAvg\":96,"
+               "\"fccDaySampleAvgAlt\":96,"
+               "\"seed0\":96,"
+               "\"seed1\":96,"
+               "\"seedTs\":%lld,"
+               "\"tsPrev\":%lld,"
                "\"fccAvgHistoryCount\":1,"
                "\"fccDaySampleCount\":1,"
                "\"waitFc\":0,"
                "\"ts\":%lld}",
-               kBatterySerial, now_sec > 0 ? now_sec : 1798740000LL);
+               kBatterySerial, ts, ts, ts);
       Value v;
       v.t = Value::kData;
       v.s = json_buf;
