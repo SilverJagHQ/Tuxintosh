@@ -1255,6 +1255,18 @@ def main():
                                 args=(STATE / 'device-state.json', guest),
                                 daemon=True,
                             ).start()
+                        # Re-apply saved LUT brightness so screen matches the top-right UI.
+                        rt = guest.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+                        bfile = Path(rt) / 'tuxintosh-brightness.state'
+                        if bfile.is_file():
+                            with contextlib.suppress(OSError, ValueError):
+                                saved_pct = max(15, min(100, int(bfile.read_text().strip())))
+                                if saved_pct < 100:
+                                    threading.Thread(
+                                        target=_hyprsunset_set_gamma,
+                                        args=(saved_pct, guest),
+                                        daemon=True,
+                                    ).start()
                     elif mgr and k == 'outputs':
                         layout.restore()
                     elif mgr and k in ('mic-mute', 'volume-mute', 'volume-up', 'volume-down',

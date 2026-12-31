@@ -671,6 +671,8 @@ class SystemControls:
         self._refresh_all_async()
         if self._pactl and self._wpctl and os.environ.get("TUX_AUDIO_SUBSCRIBE", "1") != "0":
             self._run_bg(self._watch_audio_events)
+        if os.environ.get("TUX_BRIGHTNESS_WATCH", "1") != "0":
+            self._run_bg(self._watch_brightness_events)
         if self._timeout_add is not None:
             self._timeout_add(12000, self._periodic_tick)
 
@@ -713,6 +715,37 @@ class SystemControls:
                 self._brightness = info
                 return True
         return False
+
+    def _watch_brightness_events(self):
+        """Watch brightness state file and sysfs backlight for instant hotkey -> bar sync."""
+        state_file = _brightness_state_path(self._gui_env)
+
+        def snapshot():
+            sig = []
+            try:
+                st = state_file.stat()
+                sig.append(("state", st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append(("state", 0, 0))
+            try:
+                for entry in sorted(BACKLIGHT_DIR.iterdir()):
+                    b = entry / "brightness"
+                    try:
+                        sig.append((entry.name, b.read_text().strip()))
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+            return tuple(sig)
+
+        prev = snapshot()
+        while True:
+            time.sleep(0.15)
+            cur = snapshot()
+            if cur != prev:
+                prev = cur
+                if self._refresh_brightness():
+                    self._notify_change()
 
     def _watch_audio_events(self):
         """Subscribe to PipeWire/Pulse sink/source/server events for instant menu bar sync."""
