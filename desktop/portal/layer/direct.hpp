@@ -61,11 +61,20 @@ static bool directCopy(VkDevice d,VkPhysicalDevice physical,PFN_vkGetInstancePro
                        const Response& f,int& fd,int& channel){
     const bool bgra=(f.type==DRM_FORMAT_XRGB8888 || f.type==DRM_FORMAT_ARGB8888);
     const bool rgba=(f.type==DRM_FORMAT_XBGR8888 || f.type==DRM_FORMAT_ABGR8888);
+    auto decline=[&](const char* reason){
+        static std::atomic<unsigned> logged{0};
+        if(logged.fetch_add(1,std::memory_order_relaxed)<4)
+            std::fprintf(stderr,"portal-transfer: directCopy declined (%s) app=%u seq=%u fourcc=0x%x mod=0x%lx flags=%u %ux%u\n",
+                         reason,app,f.seq,f.type,static_cast<unsigned long>(f.modifier),f.flags,f.w,f.h);
+        return false;
+    };
     if((!bgra && !rgba) ||
-       f.hi<4*f.w || f.hi>262144 || f.modifier==DRM_FORMAT_MOD_INVALID || family==VK_QUEUE_FAMILY_IGNORED)return false;
+       f.hi<4*f.w || f.hi>262144 || f.modifier==DRM_FORMAT_MOD_INVALID || family==VK_QUEUE_FAMILY_IGNORED)
+        return decline("format-or-stride");
     const bool flip=(f.flags & 2u)!=0;
     const VkFormat srcFmt=rgba ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
-    if((rgba || flip) && !supportsDirectBlitSrc(physical,instance,gip,srcFmt,f.modifier))return false;
+    if((rgba || flip) && !supportsDirectBlitSrc(physical,instance,gip,srcFmt,f.modifier))
+        return decline("blit-src-unsupported");
 #define FN(x) auto x=reinterpret_cast<PFN_vk##x>(gdp(d,"vk" #x)); if(!x)return false
     FN(CreateImage);FN(DestroyImage);FN(AllocateMemory);FN(FreeMemory);
     FN(GetImageMemoryRequirements);FN(BindImageMemory);FN(CmdPipelineBarrier);
