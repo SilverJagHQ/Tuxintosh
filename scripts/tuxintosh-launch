@@ -601,6 +601,14 @@ def begin_gpu(addr, verbose, selected, portal_dir=None, lost=None, vram_mb=None)
         env.setdefault("__GL_SHADER_DISK_CACHE_SIZE", "4294967296")
         env.setdefault("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "1")
     else:
+        # Enable zero-copy Vulkan->OpenGL GPU panel transport on AMD RADV+radeonsi
+        # (falls back automatically to CPU shared memory if GL import declines).
+        if selected.get("TUX_GPU_VENDOR") == "amd":
+            env.setdefault("TUX_PANEL_GPU", "1")
+            env.setdefault("AMD_VULKAN_ICD", "RADV")
+        # Modern Mesa shader cache sizing avoids eviction stutter during animations.
+        env.setdefault("MESA_SHADER_CACHE_MAX_SIZE", "4G")
+        env.setdefault("MESA_DISK_CACHE_SINGLE_FILE", "1")
         # Do not let NVIDIA Optimus implicit layers wake the dGPU out of D3cold.
         env.setdefault("DISABLE_LAYER_NV_OPTIMUS_1", "1")
         env.setdefault("VK_LOADER_LAYERS_DISABLE", "VK_LAYER_NV_optimus,VK_LAYER_NV_present")
@@ -609,9 +617,10 @@ def begin_gpu(addr, verbose, selected, portal_dir=None, lost=None, vram_mb=None)
         env.setdefault("MALLOC_ARENA_MAX", "8")
         env.setdefault("MALLOC_MMAP_THRESHOLD_", "262144")
     if portal_dir is not None:
-        # Reuse completed imports only on tested hardware. The layer also
-        # requires open-file-description identity and the exact same layout.
-        if selected["TUX_GPU_VENDOR"] == "nvidia":
+        # Reuse completed DMA-BUF imports across NVIDIA, AMD RADV, and Intel ANV.
+        # The layer verifies open-file-description identity (F_DUPFD_QUERY, Linux 6.10+)
+        # and exact buffer layout, falling back to fresh import on older kernels.
+        if selected["TUX_GPU_VENDOR"] in ("nvidia", "amd", "intel"):
             env.setdefault("TUX_REUSE_IMPORT", "1")
         env.update(VK_LAYER_PATH=str(HERE / "bin/linux-portal"),
                    VK_INSTANCE_LAYERS="VK_LAYER_TUXINTOSH_portal",
@@ -1438,7 +1447,7 @@ def run_desktop(args, monitor, lock, previous):
         if paced_xcb and host is not None and not closing:
             env.setdefault("TUX_PANEL_SHARED", "1")
             env.setdefault("TUX_PANEL_PAIR", "1")
-            if selected.get("TUX_GPU_VENDOR") == "nvidia":
+            if selected.get("TUX_GPU_VENDOR") in ("nvidia", "amd"):
                 env.setdefault("TUX_PANEL_GPU", "1")
                 if env["TUX_PANEL_GPU"] == "1":
                     env.setdefault("TUX_PANEL_FLUSH", "1")
@@ -1450,6 +1459,9 @@ def run_desktop(args, monitor, lock, previous):
                     env.setdefault("vblank_mode", "0")
             if selected.get("TUX_GPU_VENDOR") == "nvidia":
                 configure_panel_gl(env)
+            elif selected.get("TUX_GPU_VENDOR") in ("amd", "intel"):
+                env.setdefault("MESA_SHADER_CACHE_MAX_SIZE", "4G")
+                env.setdefault("mesa_glthread", "true")
         if closing:
             return 1
         window = subprocess.Popen(cmd, env=env)
