@@ -185,6 +185,7 @@ def portal_registry(directory):
             'org.freedesktop.impl.portal.FileChooser=gtk\n'
             'org.freedesktop.impl.portal.AppChooser=gtk\n'
             'org.freedesktop.impl.portal.OpenURI=gtk\n'
+            'org.freedesktop.impl.portal.Settings=gtk\n'
             'org.freedesktop.impl.portal.ScreenCast=hyprland\n'
             'org.freedesktop.impl.portal.Screenshot=hyprland\n')
     if (registry/'gnome-keyring.portal').exists():
