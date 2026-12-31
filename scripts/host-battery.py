@@ -165,51 +165,83 @@ def encode_report(report):
     )
 
 
-def clear_stale_battery_warning(root, serial="TUXBATTERY001"):
-    """Remove persisted powerd BatteryWarn entries for the synthetic serial.
+SYNTHETIC_SERIALS = ("TUXBATTERY001", "F8Y60110001TUX001")
+
+
+def clear_stale_battery_warning(root, serial=None):
+    """Remove persisted powerd BatteryWarn entries and invalid BDC rows.
 
     Earlier builds reported iOS-style MaxCapacity=100 alongside DesignCapacity
-    in mAh, causing x86_64 powerd to latch a false 'Service Recommended'
-    warning in com.apple.PowerManagement.<UUID>.plist.
+    in mAh, or an unparseable 13-char serial, causing x86_64 powerd to latch a
+    false 'Service Recommended' warning in com.apple.PowerManagement.<UUID>.plist
+    and invalid '-1' NominalChargeCapacity rows in /var/db/Battery/BDC.
     """
-    prefs = Path(root) / "Library/Preferences"
-    if not prefs.is_dir():
-        return 0
+    serials = (serial,) if serial is not None else SYNTHETIC_SERIALS
+    root = Path(root)
+    prefs = root / "Library/Preferences"
     cleaned = 0
-    for path in prefs.glob("com.apple.PowerManagement.*.plist"):
-        if path.is_symlink() or not path.is_file():
-            continue
-        try:
-            data = plistlib.loads(path.read_bytes())
-        except Exception:
-            continue
-        if not isinstance(data, dict):
-            continue
-        warn = data.get("BatteryWarn")
-        if not isinstance(warn, dict) or serial not in warn:
-            continue
-        warn = dict(warn)
-        warn.pop(serial, None)
-        if warn:
-            data["BatteryWarn"] = warn
-        else:
-            data.pop("BatteryWarn", None)
-        try:
-            raw = plistlib.dumps(data, fmt=plistlib.FMT_BINARY)
-            tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    if prefs.is_dir():
+        for path in prefs.glob("com.apple.PowerManagement.*.plist"):
+            if path.is_symlink() or not path.is_file():
+                continue
             try:
-                os.fchmod(fd, 0o644)
-                os.write(fd, raw)
-            finally:
-                os.close(fd)
-            os.replace(tmp, path)
-            cleaned += 1
-        except OSError:
+                data = plistlib.loads(path.read_bytes())
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            warn = data.get("BatteryWarn")
+            if not isinstance(warn, dict) or not any(s in warn for s in serials):
+                continue
+            warn = dict(warn)
+            for s in serials:
+                warn.pop(s, None)
+            if warn:
+                data["BatteryWarn"] = warn
+            else:
+                data.pop("BatteryWarn", None)
             try:
-                tmp.unlink()
+                raw = plistlib.dumps(data, fmt=plistlib.FMT_BINARY)
+                tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+                try:
+                    os.fchmod(fd, 0o644)
+                    os.write(fd, raw)
+                finally:
+                    os.close(fd)
+                os.replace(tmp, path)
+                cleaned += 1
             except OSError:
-                pass
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+    bdc = root / "var/db/Battery/BDC"
+    if bdc.is_dir() and not bdc.is_symlink():
+        for csv_path in bdc.glob("BDC_Daily_*.csv"):
+            if csv_path.is_symlink() or not csv_path.is_file():
+                continue
+            try:
+                lines = csv_path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            except OSError:
+                continue
+            filtered = [ln for ln in lines if not ln.rstrip().endswith(",-1")]
+            if len(filtered) == len(lines):
+                continue
+            try:
+                tmp = csv_path.with_name(f".{csv_path.name}.tmp.{os.getpid()}")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                try:
+                    os.write(fd, "".join(filtered).encode("utf-8"))
+                finally:
+                    os.close(fd)
+                os.replace(tmp, csv_path)
+                cleaned += 1
+            except OSError:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
     return cleaned
 
 
