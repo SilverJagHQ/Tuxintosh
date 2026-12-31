@@ -85,6 +85,26 @@ class TestVolumeHostSync(unittest.TestCase):
             finally:
                 __import__("os").close(fd)
 
+    def test_hal_support_dir_and_world_readable_host_mixer_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hal = root / "Library/Application Support/Apfelkern"
+            box = root / "Users/darwin/Library/Caches/Apfelkern/TuxBridge"
+            hal.mkdir(parents=True)
+            box.mkdir(parents=True)
+            self.assertEqual(VOLUME["_hal_support_dir"](box), hal)
+            fd = os.open(str(hal), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                old_umask = os.umask(0o077)
+                try:
+                    self.assertTrue(VOLUME["_write_guest_file"](fd, "host-mixer", b"1\n", mode=0o644, owner=None))
+                finally:
+                    os.umask(old_umask)
+            finally:
+                os.close(fd)
+            mode = (hal / "host-mixer").stat().st_mode & 0o777
+            self.assertEqual(mode, 0o644)
+
 
 class TestHostBrightness(unittest.TestCase):
     def test_prefers_raw_backlight_and_clamps(self):

@@ -61,14 +61,28 @@ def host_mixer_sync_enabled():
             and os.environ.get('XDG_SESSION_DESKTOP') == 'Tuxintosh')
 
 
-def _write_guest_file(box, name, payload):
+def _hal_support_dir(box_path):
+    """Return <guest-root>/Library/Application Support/Apfelkern for coreaudiod."""
+    parts = box_path.parts
+    for idx in range(len(parts) - 1, 0, -1):
+        if parts[idx] == 'Users':
+            cand = Path(*parts[:idx]) / 'Library/Application Support/Apfelkern'
+            if cand.is_dir() and not cand.is_symlink():
+                return cand
+    return None
+
+
+def _write_guest_file(box, name, payload, mode=0o600, owner=(501, 20)):
     temp = '.vol-stage-' + secrets.token_hex(8)
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                     0o600, dir_fd=box)
+                     mode, dir_fd=box)
         try:
             with contextlib.suppress(OSError):
-                os.setxattr(fd, 'user.idroid.owner', struct.pack('<II', 501, 20))
+                os.fchmod(fd, mode)
+            if owner is not None:
+                with contextlib.suppress(OSError):
+                    os.setxattr(fd, 'user.idroid.owner', struct.pack('<II', owner[0], owner[1]))
             os.write(fd, payload)
         finally:
             os.close(fd)
@@ -259,6 +273,11 @@ def main():
     if not opts.box.is_absolute() or opts.box.resolve() != opts.box:
         return 64
     box = os.open(opts.box, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    hal_dir_path = _hal_support_dir(opts.box)
+    hal_dir = -1
+    if hal_dir_path is not None:
+        with contextlib.suppress(OSError):
+            hal_dir = os.open(hal_dir_path, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
     worker = Worker()
     wpctl = shutil.which('wpctl')
     pactl = shutil.which('pactl')
@@ -275,6 +294,8 @@ def main():
         host_state = None
         if host_sync:
             _write_guest_file(box, 'host-mixer', b'1\n')
+            if hal_dir >= 0:
+                _write_guest_file(hal_dir, 'host-mixer', b'1\n', mode=0o644, owner=(0, 0))
             # Snapshot existing sound.json stat so initial boot syncs host -> guest
             # instead of overwriting PipeWire with CoreAudio's default 0.75.
             with contextlib.suppress(OSError):
@@ -357,6 +378,12 @@ def main():
         if host_sync:
             with contextlib.suppress(OSError):
                 os.unlink('host-mixer', dir_fd=box)
+            if hal_dir >= 0:
+                with contextlib.suppress(OSError):
+                    os.unlink('host-mixer', dir_fd=hal_dir)
+        if hal_dir >= 0:
+            with contextlib.suppress(OSError):
+                os.close(hal_dir)
         worker.close()
         os.close(box)
 

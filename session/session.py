@@ -1257,8 +1257,6 @@ def main():
                             ).start()
                     elif mgr and k == 'outputs':
                         layout.restore()
-                    elif mgr and k in CONSUMER_KEYS and _guest_audio_hotkey(k, mgr.env):
-                        record('Hotkey ' + k + ' sent to macOS')
                     elif mgr and k in ('mic-mute', 'volume-mute', 'volume-up', 'volume-down',
                                        'brightness-up', 'brightness-down',
                                        'touchpad-toggle', 'touchpad-off', 'touchpad-on',

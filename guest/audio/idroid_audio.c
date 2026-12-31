@@ -37,8 +37,15 @@ static _Atomic(bool) gMuted = false;
 // CoreAudio volume/mute, pass unity-gain PCM here to avoid double attenuation.
 static _Atomic(bool) gHostMixer = false;
 static void refresh_host_mixer(void) {
-  int fd = open("/Users/darwin/Library/Caches/Apfelkern/TuxBridge/host-mixer",
+  // coreaudiod runs as guest _coreaudiod (UID 202), which cannot traverse the
+  // user's 0700 TuxBridge cache directory. Prefer the world-readable marker in
+  // /Library/Application Support/Apfelkern (same directory as mic-list.bin).
+  int fd = open("/Library/Application Support/Apfelkern/host-mixer",
                 O_CLOEXEC | 0x100 /* O_NOFOLLOW */ | 4 /* O_NONBLOCK */);
+  if (fd < 0) {
+    fd = open("/Users/darwin/Library/Caches/Apfelkern/TuxBridge/host-mixer",
+              O_CLOEXEC | 0x100 /* O_NOFOLLOW */ | 4 /* O_NONBLOCK */);
+  }
   if (fd >= 0) {
     close(fd);
     gHostMixer = true;
@@ -736,7 +743,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
   if (operation != kAudioServerPlugInIOOperationWriteMix) return kAudioHardwareNoError;
   if (stream != kObjStream) return kAudioHardwareNoError;
   if (gSpeaker < 0) return kAudioHardwareNoError;
-  if (gMuted || !mainBuffer || frames == 0) return kAudioHardwareNoError;
+  if ((!gHostMixer && gMuted) || !mainBuffer || frames == 0) return kAudioHardwareNoError;
 #ifdef TUXINTOSH_AUDIO_DIAGNOSTICS
   if (cycle && (cycle->now.flags & cycle->output.flags & 1))
     mark_stage(cycle->now.sample > cycle->output.sample + frames ? kLate : kOnTime);
