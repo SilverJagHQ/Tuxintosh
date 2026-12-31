@@ -1052,9 +1052,9 @@ void add_battery() {
       {"IsCharging", flag(false)},
       {"FullyCharged", flag(false)},
       {"AtCriticalLevel", flag(false)},
-      {"CurrentCapacity", num(0)},
-      {"MaxCapacity", num(100)},
-      {"AppleRawCurrentCapacity", num(0)},
+      {"CurrentCapacity", num(5000)},
+      {"MaxCapacity", num(5000)},
+      {"AppleRawCurrentCapacity", num(5000)},
       {"AppleRawMaxCapacity", num(5000)},
       {"NominalChargeCapacity", num(5000)},
       {"DesignCapacity", num(5000)},
@@ -1141,6 +1141,7 @@ void read_battery(Value& props) {
     battery_prop(dict, key).num = static_cast<uint64_t>(n);
   };
   auto number = [&](const char* key, int64_t n) { set(props, key, n); };
+  const bool mac = identity::mac();
   const bool external = r.plugged != 0;
   flag("BatteryInstalled", r.present != 0);
   flag("ExternalConnected", external);
@@ -1149,7 +1150,6 @@ void read_battery(Value& props) {
   flag("IsCharging", r.status == battery::kStatusCharging);
   flag("FullyCharged", r.status == battery::kStatusFull);
   flag("AtCriticalLevel", r.percent <= 1);
-  number("CurrentCapacity", r.percent);
   // Android tells the charge left, not the battery's capacity: the full charge is what the
   // charge left and the percent make, and that is the design capacity too (the health the
   // host does not tell is whole).
@@ -1161,6 +1161,11 @@ void read_battery(Value& props) {
     full = static_cast<int64_t>(battery_prop(props, "DesignCapacity").num);
   }
   const int64_t left = r.charge >= 0 ? r.charge : full * r.percent / 100;
+  // On x86_64 macOS, powerd computes battery health as MaxCapacity / DesignCapacity
+  // (both in mAh) and UI percentage as CurrentCapacity / MaxCapacity. Reporting
+  // iOS-style MaxCapacity=100 alongside DesignCapacity in mAh yields ~2% health
+  // and permanently triggers "Service Recommended" in Battery Settings.
+  number("CurrentCapacity", mac ? left : r.percent);
   number("AppleRawCurrentCapacity", left);
   number("Voltage", r.voltage);
   number("Amperage", r.current);
@@ -1197,7 +1202,7 @@ void read_battery(Value& props) {
   };
   // Ensure macOS Battery Settings never reports "Service Recommended" due to
   // missing DesignCycleCount9C / PermanentFailureStatus / BatteryHealth keys.
-  upsert_num(props, "MaxCapacity", 100);
+  upsert_num(props, "MaxCapacity", mac ? static_cast<uint64_t>(full) : 100);
   upsert_num(props, "DesignCycleCount9C", 1000);
   upsert_num(props, "PermanentFailureStatus", 0);
   upsert_str(props, "BatteryHealth", "Good");
