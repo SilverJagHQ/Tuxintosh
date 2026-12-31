@@ -43,6 +43,9 @@ static AudioDeviceID txSoundDevice(void) {
         AudioObjectAddPropertyListener(4,&txVolScalarControl,txAudioChanged,NULL);
         AudioObjectAddPropertyListener(5,&txMuteControl,txAudioChanged,NULL);
         txLastLevel=-1;txLastMute=-1;
+        // Re-apply host-sound.json whenever CoreAudio attaches or switches devices
+        // so the guest adopts PipeWire's current volume instead of bouncing to 0.75.
+        txHostIno=0;
     }
     return device;
 }
@@ -92,6 +95,7 @@ static BOOL txReadMute(AudioDeviceID device,UInt32 *mute) {
 static void txSendControls(int box) {
     AudioDeviceID device=txSoundDevice();
     if(!device)return;
+    if(!txHostIno)txApplyHostSound(box);
     Float32 scalar=0;
     UInt32 mute=0;
     if(!txReadLevel(device,&scalar) || !isfinite(scalar) ||
