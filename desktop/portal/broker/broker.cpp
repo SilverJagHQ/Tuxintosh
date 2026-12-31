@@ -21,9 +21,9 @@ static void waitWriter(int fd){
 struct Broker:GPU{
     string base; bool debug;uint64_t count=0;
     using Clock=std::chrono::steady_clock;
-    static constexpr auto idleGrace=std::chrono::milliseconds(150);
-    static constexpr auto supersededGrace=std::chrono::milliseconds(36);
-    static constexpr auto activeGrace=std::chrono::milliseconds(48);
+    static constexpr auto idleGrace=std::chrono::milliseconds(250);
+    static constexpr auto supersededGrace=std::chrono::milliseconds(90);
+    static constexpr auto activeGrace=std::chrono::milliseconds(120);
     static constexpr auto fastPeriod=std::chrono::milliseconds(24);
     // Track only the most recent publisher. Interleaved windows or a change
     // of image layout simply retain the longer idle deadline.

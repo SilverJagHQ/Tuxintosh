@@ -64,7 +64,7 @@ bool connect_portal(unsigned app, File& sock) {
     strcpy(addr.sun_path,path);
     sock.fd=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0);
     if(sock.fd<0)return false;
-    timeval wait{0,50000};
+    timeval wait{0,150000};
     setsockopt(sock.fd,SOL_SOCKET,SO_RCVTIMEO,&wait,sizeof wait);
     setsockopt(sock.fd,SOL_SOCKET,SO_SNDTIMEO,&wait,sizeof wait);
     if(connect(sock.fd,(sockaddr*)&addr,sizeof(addr)))return false;
