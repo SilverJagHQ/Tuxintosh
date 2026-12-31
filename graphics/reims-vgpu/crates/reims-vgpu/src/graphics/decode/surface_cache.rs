@@ -14091,24 +14091,33 @@ impl<P: Platform> Circulation<P> {
 }
 
 /// The bytes of the staged copies' kept pieces ([`Spares`]): sixteen whole pieces (256 MiB),
-/// preventing synchronous repeat vkAllocateMemory/vkFreeMemory stalls and submit-vs-free
-/// contention during fullscreen transitions, concurrent multi-app launches, and 3D streaming.
+/// paired with a tiered 4 MiB small-piece pool (32 pieces = 128 MiB) so small/medium texture
+/// and IOSurface copies never exhaust the 16 MiB pool or trigger synchronous repeat
+/// vkAllocateMemory/vkFreeMemory stalls and submit-vs-free contention on unified-memory GPUs.
 const SPARE_BYTES: u64 = 16 * PIECE;
+const SMALL_SPARE_PIECE: u64 = PIECE / 4;
+const SMALL_SPARE_COUNT: usize = 32;
 
 /// The staged copies' kept pieces (the module doc, "Staged copies"): `cap` bytes of whole pieces,
-/// `piece` bytes each, which circulate. A copy takes an idle one for each piece it needs, of any
-/// length up to `piece`, and gives it back to the idle ones once its command buffer has completed
-/// and its CPU copy is done ([`Piece::give_back`]), so a copy in flight never shares one. The
-/// first copies that find none idle while fewer than the cap's are kept make them, whole, each on
-/// its own thread; nothing makes one after, and none is let go of while the spares last. A copy
-/// that finds none idle once all are kept makes a scratch piece of the length it needs on its own
-/// thread, let go of once its copy is done, counted ([`spare_let_go`]).
+/// `piece` bytes each, which circulate, plus (for full-size production pieces) a tiered pool of
+/// smaller `SMALL_SPARE_PIECE` buffers for copies that fit inside them. A copy takes an idle one
+/// for each piece it needs, of any length up to `piece`, and gives it back to the idle ones once
+/// its command buffer has completed and its CPU copy is done ([`Piece::give_back`]), so a copy in
+/// flight never shares one. The first copies that find none idle while fewer than the cap's are
+/// kept make them, whole, each on its own thread; nothing makes one after, and none is let go of
+/// while the spares last. A copy that finds none idle once all are kept makes a scratch piece of
+/// the length it needs on its own thread, let go of once its copy is done, counted ([`spare_let_go`]).
 struct Spares<P: Platform> {
     kept: Arc<Mutex<Kept<P>>>,
+    small: Arc<Mutex<Kept<P>>>,
     /// How many whole pieces are kept at most: the cap's bytes of them.
     most: usize,
+    /// How many small pieces are kept at most (0 in small-piece unit tests).
+    small_most: usize,
     /// The longest piece a copy lays its bytes in ([`PIECE`]; shorter in the tests).
     piece: u64,
+    /// The longest piece that fits in `small`.
+    small_piece: u64,
 }
 
 /// The kept pieces no copy holds, and how many are kept in all: idle, held by a copy, or being
@@ -14188,13 +14197,20 @@ impl<P: Platform> Drop for Piece<P> {
 
 impl<P: Platform> Spares<P> {
     fn new(cap: u64, piece: u64) -> Self {
+        let use_small = piece >= PIECE && SMALL_SPARE_PIECE > 0 && SMALL_SPARE_PIECE < piece;
         Spares {
             kept: Arc::new(Mutex::new(Kept {
                 idle: Vec::new(),
                 all: 0,
             })),
+            small: Arc::new(Mutex::new(Kept {
+                idle: Vec::new(),
+                all: 0,
+            })),
             most: (cap / piece).to_usize(),
+            small_most: if use_small { SMALL_SPARE_COUNT } else { 0 },
             piece,
+            small_piece: if use_small { SMALL_SPARE_PIECE } else { 0 },
         }
     }
 
@@ -14202,6 +14218,14 @@ impl<P: Platform> Spares<P> {
     fn take(&self, length: u64) -> Option<Piece<P>> {
         if length > self.piece {
             return None;
+        }
+        if self.small_most > 0 && length <= self.small_piece
+            && let Some(buffer) = self.small.lock().idle.pop()
+        {
+            return Some(Piece {
+                buffer: Some(buffer),
+                home: Some(Arc::downgrade(&self.small)),
+            });
         }
         let buffer = self.kept.lock().idle.pop()?;
         Some(Piece {
@@ -14220,6 +14244,37 @@ impl<P: Platform> Spares<P> {
         length: u64,
         timed: Option<&Now>,
     ) -> RaiseResult<Option<Piece<P>>> {
+        if self.small_most > 0 && length <= self.small_piece {
+            let keeps_small = {
+                let mut small = self.small.lock();
+                let keeps = small.all < self.small_most;
+                small.all += usize::from(keeps);
+                keeps
+            };
+            if keeps_small {
+                let at = timed.map(|now| now());
+                return match device.new_scratch_buffer_of_length(
+                    ON,
+                    self.small_piece,
+                    STORAGE_SHARED,
+                ) {
+                    Ok(Some(buffer)) => {
+                        if let (Some(now), Some(at)) = (timed, at) {
+                            spare_made(now().saturating_duration_since(at), self.small_piece);
+                        }
+                        Ok(Some(Piece {
+                            buffer: Some(buffer),
+                            home: Some(Arc::downgrade(&self.small)),
+                        }))
+                    }
+                    made => {
+                        let mut small = self.small.lock();
+                        small.all = small.all.saturating_sub(1);
+                        made.map(|_| None)
+                    }
+                };
+            }
+        }
         let keeps = {
             let mut kept = self.kept.lock();
             let keeps = kept.all < self.most;

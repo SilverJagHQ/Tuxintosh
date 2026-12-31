@@ -69,6 +69,32 @@ GPU_EXCLUDE = ("WallpaperAgent", "WallpaperAerialsExtension",
 SURFACE_MB = 1024
 
 
+def igpu_memory_mb(selected, drm=Path("/sys/class/drm")):
+    """Estimate unified GPU pool size (MiB) for integrated AMD/Intel GPUs."""
+    if not selected or selected.get("TUX_GPU_VENDOR") not in ("amd", "intel"):
+        return None
+    node = selected.get("TUXINTOSH_RENDER_NODE")
+    if node:
+        try:
+            gtt = drm / Path(node).name / "device/mem_info_gtt_total"
+            if gtt.is_file():
+                mib = int(gtt.read_text(encoding="ascii").strip()) >> 20
+                if mib >= 4096:
+                    return min(6144, mib)
+        except (OSError, ValueError):
+            pass
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemTotal:"):
+                ram_mb = int(line.split()[1]) >> 10
+                if ram_mb >= 8192:
+                    return min(6144, ram_mb // 2)
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def surface_ram_mb(vram_mb=None):
     """Scale gpu-host surface RAM budget with host VRAM (1024..4096 MiB)."""
     override = os.environ.get("TUX_SURFACE_RAM_MB")
@@ -1219,6 +1245,8 @@ def run_desktop(args, monitor, lock, previous):
                     vram_mb = card_probe[1]
             except (OSError, ValueError, RuntimeError, KeyError, TypeError):
                 pass
+            if vram_mb is None:
+                vram_mb = igpu_memory_mb(selected)
             try:
                 if args.diagnostic:
                     note(f"Vulkan selection: {selected}")
@@ -1259,9 +1287,9 @@ def run_desktop(args, monitor, lock, previous):
                     note(f"PC inventory partially unavailable: {exc}")
                 if args.diagnostic:
                     cmd.extend(["--kernel-arg=--log", "--kernel-arg=frames"])
-                # On high-refresh NVIDIA desktops a second full refresh wait
-                # is visible as pointer lag. The pipe still limits each head.
-                early = (selected.get("TUX_GPU_VENDOR") == "nvidia" and
+                # On high-refresh desktops (NVIDIA and AMD RADV), a second full
+                # refresh wait is visible as pointer lag and uneven frame pacing.
+                early = (selected.get("TUX_GPU_VENDOR") in ("nvidia", "amd") and
                          args.rate >= 120 and not args.apps_only)
                 if not args.unpaced and os.environ.get("TUX_EARLY_READBACK", "1" if early else "0") == "1":
                     cmd.append("--kernel-arg=--early-readback")
