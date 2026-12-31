@@ -179,9 +179,12 @@ def _hyprsunset_set_gamma(pct, env):
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=1.5)
     if r.returncode == 0:
+        subprocess.run(['/usr/bin/hyprctl', 'hyprsunset', 'identity'], env=env,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=1.5)
         return True
     with contextlib.suppress(OSError):
-        subprocess.Popen(['/usr/bin/hyprsunset'], env=env,
+        subprocess.Popen(['/usr/bin/hyprsunset', '--identity'], env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
     for _ in range(15):
@@ -190,6 +193,9 @@ def _hyprsunset_set_gamma(pct, env):
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=1.5)
         if r.returncode == 0:
+            subprocess.run(['/usr/bin/hyprctl', 'hyprsunset', 'identity'], env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=1.5)
             return True
     return False
 
