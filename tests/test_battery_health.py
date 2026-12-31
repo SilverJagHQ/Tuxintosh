@@ -24,11 +24,30 @@ class TestBatteryHealth(unittest.TestCase):
             loaded = plistlib.loads(pl.read_bytes())
             self.assertEqual(loaded, {"BatteryWarn": {"OTHERBAT": 1798563999}, "KeepKey": True})
             pl.write_bytes(plistlib.dumps({
-                "BatteryWarn": {"TUXBATTERY001": 1798563905},
+                "BatteryWarn": {"TUXBATTERY001": 1798563905, "F8Y60110001TUX001": 1798563906},
                 "KeepKey": True,
             }, fmt=plistlib.FMT_BINARY))
             self.assertEqual(BATTERY["clear_stale_battery_warning"](root), 1)
             self.assertEqual(plistlib.loads(pl.read_bytes()), {"KeepKey": True})
+
+    def test_clear_stale_battery_warning_strips_invalid_bdc_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bdc = root / "var/db/Battery/BDC"
+            bdc.mkdir(parents=True)
+            csv_file = bdc / "BDC_Daily_version3.0_2026-12-29_17:05:06.csv"
+            csv_file.write_text(
+                "TimeStamp,CycleCount,NominalChargeCapacity\n"
+                "2026-12-29 17:05:06,0,-1\n"
+                "2026-12-31 12:00:00,1,5395\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(BATTERY["clear_stale_battery_warning"](root), 1)
+            self.assertEqual(
+                csv_file.read_text(encoding="utf-8"),
+                "TimeStamp,CycleCount,NominalChargeCapacity\n"
+                "2026-12-31 12:00:00,1,5395\n",
+            )
 
 
 if __name__ == "__main__":

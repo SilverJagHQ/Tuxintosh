@@ -1023,6 +1023,7 @@ void add_battery() {
     v.bits = 64;
     return v;
   };
+  static constexpr const char* kBatterySerial = "F8Y60110001TUX001";
   Value bdata;
   bdata.t = Value::kDict;
   bdata.dict = {
@@ -1031,6 +1032,9 @@ void add_battery() {
       {"FullAvailableCapacity", num(5000)},
       {"AppleRawMaxCapacity", num(5000)},
       {"AppleRawCurrentCapacity", num(0)},
+      {"FccComp1", num(5000)},
+      {"FccComp2", num(5000)},
+      {"DateOfFirstUse", num(0)},
       {"StateOfCharge", num(0)},
       {"Voltage", num(0)},
       {"CycleCount", num(0)},
@@ -1063,16 +1067,48 @@ void add_battery() {
       {"InstantAmperage", num(0)},
       {"Temperature", num(0)},
       {"CycleCount", num(0)},
+      {"DesignCycleCount70", num(1000)},
       {"DesignCycleCount9C", num(1000)},
       {"PermanentFailureStatus", num(0)},
       {"BatteryHealth", str("Good")},
       {"BatteryData", std::move(bdata)},
-      {"Serial", str("TUXBATTERY001")},
+      {"Serial", str(kBatterySerial)},
+      {"BatterySerialNumber", str(kBatterySerial)},
   };
   n.parent = parent;
   g_battery = static_cast<int>(g_nodes.size());
   g_nodes[parent].children.push_back(g_battery);
   g_nodes.push_back(std::move(n));
+  // Seed IODeviceTree:/options with healthy ModernBHM NVRAM state so macOS powerd
+  // does not fall back to missing/outdated-data service flags ("Service Recommended").
+  for (auto& node : g_nodes) {
+    if (node.name != "options") continue;
+    static constexpr const char* kBhmKey = "735B3B05-2634-4253-9DB8-5A048B418E3D:battery-health";
+    bool exists = false;
+    for (const auto& kv : node.props.dict)
+      if (kv.first == kBhmKey) { exists = true; break; }
+    if (!exists) {
+      const long long now_sec = static_cast<long long>(time(nullptr));
+      char json_buf[320];
+      snprintf(json_buf, sizeof(json_buf),
+               "{\"version\":1,"
+               "\"Battery Serial\":\"%s\","
+               "\"Battery Service Flags\":0,"
+               "\"Battery Service State\":0,"
+               "\"Maximum Capacity Percent\":100,"
+               "\"CycleCount\":0,"
+               "\"fccAvgHistoryCount\":1,"
+               "\"fccDaySampleCount\":1,"
+               "\"waitFc\":0,"
+               "\"ts\":%lld}",
+               kBatterySerial, now_sec > 0 ? now_sec : 1798740000LL);
+      Value v;
+      v.t = Value::kData;
+      v.s = json_buf;
+      node.props.dict.emplace_back(kBhmKey, std::move(v));
+    }
+    break;
+  }
 }
 
 void load() {
@@ -1201,8 +1237,9 @@ void read_battery(Value& props) {
     dict.dict.emplace_back(key, std::move(v));
   };
   // Ensure macOS Battery Settings never reports "Service Recommended" due to
-  // missing DesignCycleCount9C / PermanentFailureStatus / BatteryHealth keys.
+  // missing DesignCycleCount70 / DesignCycleCount9C / PermanentFailureStatus / BatteryHealth keys.
   upsert_num(props, "MaxCapacity", mac ? static_cast<uint64_t>(full) : 100);
+  upsert_num(props, "DesignCycleCount70", 1000);
   upsert_num(props, "DesignCycleCount9C", 1000);
   upsert_num(props, "PermanentFailureStatus", 0);
   upsert_str(props, "BatteryHealth", "Good");
@@ -1210,6 +1247,8 @@ void read_battery(Value& props) {
   // them) take from BatteryData, not from the keys above.
   for (const char* key : {"DesignCapacity", "NominalChargeCapacity", "FullAvailableCapacity", "AppleRawMaxCapacity"})
     set(data, key, full);
+  upsert_num(data, "FccComp1", static_cast<uint64_t>(full));
+  upsert_num(data, "FccComp2", static_cast<uint64_t>(full));
   set(data, "AppleRawCurrentCapacity", left);
   set(data, "StateOfCharge", r.percent);
   set(data, "Voltage", r.voltage);
