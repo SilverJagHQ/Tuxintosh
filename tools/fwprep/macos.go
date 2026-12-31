@@ -21,7 +21,20 @@ import (
 	"syscall"
 
 	"github.com/blacktop/go-plist"
+	"golang.org/x/sys/unix"
 )
+
+func ensureMacUserTrash(root string) {
+	trash := filepath.Join(root, "Users/darwin/.Trash")
+	if err := os.MkdirAll(trash, 0o700); err != nil {
+		return
+	}
+	_ = os.Chmod(trash, 0o700)
+	var owner [8]byte
+	binary.LittleEndian.PutUint32(owner[0:4], 501)
+	binary.LittleEndian.PutUint32(owner[4:8], 20)
+	_ = unix.Setxattr(trash, "user.idroid.owner", owner[:], 0)
+}
 
 func isMacTree(dt *dtNode) bool {
 	m, _ := dt.prop("model")
@@ -1348,6 +1361,7 @@ func prepareMacOSData(root string) error {
 	for _, d := range []string{"private/tmp", "private/var/tmp"} {
 		_ = os.Chmod(filepath.Join(root, d), 0o777|os.ModeSticky)
 	}
+	ensureMacUserTrash(root)
 	// APFS Data-volume resolver symlink checked by SetupAssistantFramework when probing
 	// /.resolve/33/private/var/db/.AppleSetupDone; without it loginwindow loops SetupAssistant.
 	resolve33 := filepath.Join(root, ".resolve/33")
@@ -1624,6 +1638,7 @@ func repairMacOSData(root string) error {
 	for _, d := range []string{"private/tmp", "private/var/tmp"} {
 		_ = os.Chmod(filepath.Join(root, d), 0o777|os.ModeSticky)
 	}
+	ensureMacUserTrash(root)
 	resolve33 := filepath.Join(root, ".resolve/33")
 	_ = os.Remove(resolve33)
 	if err := os.Symlink("..", resolve33); err != nil {
