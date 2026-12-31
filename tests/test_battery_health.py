@@ -49,6 +49,23 @@ class TestBatteryHealth(unittest.TestCase):
                 "2026-12-31 12:00:00,1,5395\n",
             )
 
+    def test_iokit_modern_bhm_nvram_seed_includes_intel_ncc_fields(self):
+        src = (ROOT / "kernel/iokit.cpp").read_text(encoding="utf-8")
+        for needle in (
+            "735B3B05-2634-4253-9DB8-5A048B418E3D:battery-health",
+            '\\"Battery Service State\\":0',
+            '\\"Battery Service Flags\\":0',
+            '\\"ncc\\":96',
+            '\\"nccAlt\\":96',
+            '\\"nccAvg\\":96',
+            '\\"nccAvgAlt\\":96',
+            '\\"fccDaySampleAvg\\":96',
+            '\\"fccDaySampleAvgAlt\\":96',
+            '\\"seed0\\":96',
+            '\\"seed1\\":96',
+        ):
+            self.assertIn(needle, src)
+
 
 if __name__ == "__main__":
     unittest.main()
