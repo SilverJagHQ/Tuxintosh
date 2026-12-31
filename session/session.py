@@ -252,6 +252,11 @@ def _step_brightness(delta, env):
                 hw_ok = True
                 target_pct = round(raw * 100 / max_val)
     gamma_ok = _hyprsunset_set_gamma(target_pct, env) if use_gamma else False
+    if not use_gamma and kind == 'raw' and os.access('/usr/bin/hyprsunset', os.X_OK):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(['/usr/bin/hyprctl', 'hyprsunset', 'gamma', '100'], env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=0.5)
     if not hw_ok and not gamma_ok:
         return
     with contextlib.suppress(OSError):
