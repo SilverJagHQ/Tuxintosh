@@ -192,7 +192,9 @@ const Mount& mount_of(const char* guest) {
 namespace images = tuxintosh::disk;
 Mount image_mount(const images::Volume& v) {
   if (v.usb) {
-    return {v.on, "exfat", v.from, 0x8u | 0x10u | 0x1000u, v.fsid};
+    // Removable exFAT USB drives on macOS carry MNT_DOVOLFS | MNT_IGNORE_OWNERSHIP
+    // so Finder/CoreServices can resolve and create per-volume .Trashes folders.
+    return {v.on, "exfat", v.from, 0x8u | 0x10u | 0x1000u | 0x8000u | 0x00200000u, v.fsid};
   }
   return {v.on, v.hfs ? "hfs" : "apfs", v.from,
           0x1u | 0x8u | 0x10u | 0x1000u | (v.hidden ? 0x100000u : 0u), v.fsid};
