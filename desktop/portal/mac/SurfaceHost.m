@@ -318,6 +318,23 @@ static NSSize logicalSize(NSDictionary *d){
 @implementation PortalWindow
 - (BOOL)canBecomeKeyWindow {return !self.popup && !self.nonActivating;}
 - (BOOL)canBecomeMainWindow {return !self.popup && !self.nonActivating;}
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    NSRect constrained=[super constrainFrameRect:frameRect toScreen:screen];
+    // AppKit does not constrain borderless CSD windows below the menu bar.
+    // Clamp non-fullscreen toplevels so they can never cover top-bar icons.
+    if(!self.popup && !(self.styleMask & NSWindowStyleMaskFullScreen)){
+        NSScreen *scr=screen ?: self.screen ?: NSScreen.mainScreen;
+        if(scr && NSHeight(scr.visibleFrame)>0){
+            CGFloat maxTop=NSMaxY(scr.visibleFrame);
+            if(NSMaxY(constrained)>maxTop){
+                if(NSHeight(constrained)>NSHeight(scr.visibleFrame))
+                    constrained.size.height=NSHeight(scr.visibleFrame);
+                constrained.origin.y=maxTop-NSHeight(constrained);
+            }
+        }
+    }
+    return constrained;
+}
 @end
 @interface Surface : NSView <NSWindowDelegate> {
     BOOL mods[128];
@@ -541,6 +558,11 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
     f.size.height=MIN(_shell.maxSize.height,MAX(_shell.minSize.height,f.size.height));
     if(resizeEdges&2)f.origin.x=NSMaxX(initialFrame)-f.size.width;
     if(resizeEdges&8)f.origin.y=NSMaxY(initialFrame)-f.size.height;
+    if(!(_shell.styleMask & NSWindowStyleMaskFullScreen)){
+        NSScreen *scr=_shell.screen ?: NSScreen.mainScreen;
+        if(scr && NSHeight(scr.visibleFrame)>0 && NSMaxY(f)>NSMaxY(scr.visibleFrame))
+            f.size.height=MAX(_shell.minSize.height,NSMaxY(scr.visibleFrame)-f.origin.y);
+    }
     [_shell setFrame:f display:YES];
 }
 - (void)rightMouseDragged:(NSEvent *)e {[self mouseMoved:e];}
@@ -634,6 +656,7 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
             [_shell miniaturize:nil];
             break;
         case TXRaise:
+            if(_nonActivating)break;
             [NSApp unhideWithoutActivation];
             if(_shell.miniaturized){
                 [self begin:op native:NO];
@@ -646,6 +669,18 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
         case TXZoom:
             adjusting=YES;
             [_shell zoom:nil];
+            if(!(_shell.styleMask & NSWindowStyleMaskFullScreen)){
+                NSScreen *scr=_shell.screen ?: NSScreen.mainScreen;
+                if(scr && NSHeight(scr.visibleFrame)>0){
+                    NSRect zf=_shell.frame;
+                    if(NSMaxY(zf)>NSMaxY(scr.visibleFrame)){
+                        if(NSHeight(zf)>NSHeight(scr.visibleFrame))
+                            zf.size.height=NSHeight(scr.visibleFrame);
+                        zf.origin.y=NSMaxY(scr.visibleFrame)-NSHeight(zf);
+                        [_shell setFrame:zf display:YES];
+                    }
+                }
+            }
             adjusting=NO;
             [self resized];
             if(mode.zoom!=_shell.zoomed){
