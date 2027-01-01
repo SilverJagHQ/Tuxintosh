@@ -395,6 +395,7 @@ static NSCursor *cursorShape(NSDictionary *d) {
     image.size=NSMakeSize(w,h);
     return [[NSCursor alloc] initWithImage:image hotSpot:NSMakePoint(fmin(w-1,fmax(0,x)),fmin(h-1,fmax(0,y)))];
 }
+static unsigned lastPointerKey=0;
 @implementation Surface
 // Physical left/right information is present for ordinary hardware events.
 // Synthesized events sometimes provide only the aggregate AppKit flag.
@@ -498,12 +499,56 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
     }
     return result;
 }
+- (NSPoint)screenPointForEvent:(NSEvent *)e {
+    if(!e)return NSEvent.mouseLocation;
+    return e.window ? [e.window convertPointToScreen:e.locationInWindow] : e.locationInWindow;
+}
 - (NSPoint)point:(NSEvent *)e {
-    return [self bufferPoint:e.locationInWindow];
+    if(!e)return [self bufferPoint:self.window ? self.window.mouseLocationOutsideOfEventStream : NSEvent.mouseLocation];
+    if(e.window && e.window==self.window)return [self bufferPoint:e.locationInWindow];
+    NSPoint screenPt=[self screenPointForEvent:e];
+    NSPoint winPt=self.window ? [self.window convertPointFromScreen:screenPt] : screenPt;
+    return [self bufferPoint:winPt];
+}
++ (Surface *)topmostSurfaceAtScreenPoint:(NSPoint)screenPt {
+    NSInteger below=0;
+    for(int depth=0;depth<16;++depth){
+        NSInteger wn=[NSWindow windowNumberAtPoint:screenPt belowWindowWithWindowNumber:below];
+        if(wn<=0)return nil;
+        NSWindow *w=[NSApp windowWithWindowNumber:wn];
+        if(!w)return nil;
+        if(!w.visible || w.ignoresMouseEvents){
+            below=wn;
+            continue;
+        }
+        NSView *content=w.contentView;
+        if(!content)return nil;
+        NSPoint winPt=[w convertPointFromScreen:screenPt];
+        NSPoint superPt=content.superview ? [content.superview convertPoint:winPt fromView:nil] : winPt;
+        NSView *hit=[content hitTest:superPt];
+        while(hit && ![hit isKindOfClass:Surface.class])hit=hit.superview;
+        return (Surface *)hit;
+    }
+    return nil;
+}
+- (void)emitMoveAtPoint:(NSPoint)p {
+    int mx=(int)p.x,my=(int)p.y;
+    if(lastPointerKey==_key && hasLastMove && mx==lastMoveX && my==lastMoveY)return;
+    lastPointerKey=_key;lastMoveX=mx;lastMoveY=my;hasLastMove=YES;
+    input(_key,"move %d %d",mx,my);
+}
+- (void)routeMoveAtScreenPoint:(NSPoint)screenPt fallbackToSelf:(BOOL)fallback event:(NSEvent *)e {
+    Surface *target=[Surface topmostSurfaceAtScreenPoint:screenPt];
+    if(target){
+        NSPoint winPt=target.window ? [target.window convertPointFromScreen:screenPt] : screenPt;
+        [target emitMoveAtPoint:[target bufferPoint:winPt]];
+        return;
+    }
+    if(fallback)[self emitMoveAtPoint:[self point:e]];
 }
 - (void)button:(NSEvent *)e down:(int)d {
     if(d){
-        if(!_popup && !_subsurface && _shell && (!NSApp.isActive || !_shell.isKeyWindow)){
+        if(!_popup && !_subsurface && !_nonActivating && _shell && (!NSApp.isActive || !_shell.isKeyWindow)){
             [NSApp activateIgnoringOtherApps:YES];
             [_shell makeKeyAndOrderFront:nil];
             input(_key,"focus 1");
@@ -528,7 +573,21 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
 }
 - (void)cursorUpdate:(NSEvent *)e {(void)e;[(self.pointerShape ?: NSCursor.arrowCursor) set];}
 - (void)mouseEntered:(NSEvent *)e {hasLastMove=NO;[self mouseMoved:e];}
-- (void)mouseExited:(NSEvent *)e {(void)e;hasLastMove=NO;input(_key,"leave");}
+- (void)mouseExited:(NSEvent *)e {
+    hasLastMove=NO;
+    if(!self.grabbed){
+        NSPoint screenPt=[self screenPointForEvent:e];
+        Surface *target=[Surface topmostSurfaceAtScreenPoint:screenPt];
+        if(target && target!=self){
+            NSPoint winPt=target.window ? [target.window convertPointFromScreen:screenPt] : screenPt;
+            [target emitMoveAtPoint:[target bufferPoint:winPt]];
+            return;
+        }
+        if(target==self)return;
+    }
+    if(lastPointerKey==_key)lastPointerKey=0;
+    input(_key,"leave");
+}
 - (void)rightMouseDown:(NSEvent *)e {
     if(!self.grabbed && !_popup && !_subsurface && NSApp.active && _shell.keyWindow)
         beginCopy(_key,YES);
@@ -538,15 +597,16 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
 - (void)otherMouseDown:(NSEvent *)e {[self button:e down:1];}
 - (void)otherMouseUp:(NSEvent *)e {[self button:e down:0];}
 - (void)mouseMoved:(NSEvent *)e {
-    NSPoint p=[self point:e];
-    int mx=(int)p.x,my=(int)p.y;
-    if(hasLastMove && mx==lastMoveX && my==lastMoveY)return;
-    lastMoveX=mx;lastMoveY=my;hasLastMove=YES;
-    input(_key,"move %d %d",mx,my);
+    if(self.grabbed){[self emitMoveAtPoint:[self point:e]];return;}
+    [self routeMoveAtScreenPoint:[self screenPointForEvent:e] fallbackToSelf:NO event:e];
 }
 - (void)mouseDragged:(NSEvent *)e {
     if(resizeEdges && !(NSEvent.pressedMouseButtons&1)){resizeEdges=0;downEvent=nil;}
-    if(!resizeEdges){[self mouseMoved:e];return;}
+    if(!resizeEdges){
+        if(self.grabbed)[self emitMoveAtPoint:[self point:e]];
+        else [self routeMoveAtScreenPoint:[self screenPointForEvent:e] fallbackToSelf:YES event:e];
+        return;
+    }
     NSRect f=initialFrame;
     NSPoint p=NSEvent.mouseLocation;CGFloat dx=p.x-initialPointer.x,dy=p.y-initialPointer.y;
     // Qt::TopEdge=1, Left=2, Right=4, Bottom=8. Keep the opposite edge fixed.
@@ -565,30 +625,38 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
     }
     [_shell setFrame:f display:YES];
 }
-- (void)rightMouseDragged:(NSEvent *)e {[self mouseMoved:e];}
-- (void)otherMouseDragged:(NSEvent *)e {[self mouseMoved:e];}
+- (void)rightMouseDragged:(NSEvent *)e {
+    if(self.grabbed)[self emitMoveAtPoint:[self point:e]];
+    else [self routeMoveAtScreenPoint:[self screenPointForEvent:e] fallbackToSelf:YES event:e];
+}
+- (void)otherMouseDragged:(NSEvent *)e {
+    if(self.grabbed)[self emitMoveAtPoint:[self point:e]];
+    else [self routeMoveAtScreenPoint:[self screenPointForEvent:e] fallbackToSelf:YES event:e];
+}
 - (void)scrollWheel:(NSEvent *)e {
     [self syncModifiers:e.modifierFlags edge:0];
-    if(!(NSEvent.pressedMouseButtons&31))input(_key,"buttons-up");
-    forwardScroll(_key,e,[self point:e],extent,scrollCarry,self.grabbed);
+    Surface *target=self.grabbed ? self : ([Surface topmostSurfaceAtScreenPoint:[self screenPointForEvent:e]] ?: self);
+    if(!(NSEvent.pressedMouseButtons&31))input(target.key,"buttons-up");
+    forwardScroll(target.key,e,[target point:e],target->extent,target->scrollCarry,target.grabbed);
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;input(_key,"focus 1");
     // A picker or Cmd-Tab can return keyboard focus to a stationary pointer.
     // The seat cleared the old pointer focus on resign. Restore the actual
-    // hit view without moving the system cursor or activating another window.
+    // topmost hit view without moving the system cursor or activating another window.
     if(!_shell || _popup || _subsurface || !_shell.keyWindow)return;
     [self syncModifiers:NSEvent.modifierFlags edge:0];
-    NSPoint p=_shell.mouseLocationOutsideOfEventStream;
-    NSView *hit=[self hitTest:[self.superview convertPoint:p fromView:nil]];
-    if([hit isKindOfClass:Surface.class]){
-        Surface *surface=(Surface *)hit;
-        NSPoint q=[surface bufferPoint:p];
-        input(surface.key,"move %d %d",(int)q.x,(int)q.y);
+    NSPoint screenPt=NSEvent.mouseLocation;
+    Surface *surface=[Surface topmostSurfaceAtScreenPoint:screenPt];
+    if(surface && (surface.window==_shell || surface.window.parentWindow==_shell)){
+        NSPoint winPt=[surface.window convertPointFromScreen:screenPt];
+        surface->hasLastMove=NO;
+        [surface emitMoveAtPoint:[surface bufferPoint:winPt]];
     }
 }
 - (void)windowDidResignKey:(NSNotification *)n {
     resignCopy(_key);
+    if(lastPointerKey==_key)lastPointerKey=0;
     (void)n;memset(mods,0,sizeof mods);downEvent=nil;resizeEdges=0;hasLastMove=NO;input(_key,"focus 0");
 }
 - (void)publishMode:(const char *)kind value:(BOOL)value {
@@ -848,8 +916,18 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
             frame.origin.x=MAX(NSMinX(bounds),MIN(frame.origin.x,NSMaxX(bounds)-size.width));
             frame.origin.y=MAX(NSMinY(bounds),MIN(frame.origin.y,NSMaxY(bounds)-size.height));
         }
-        if(!NSEqualRects(frame,_shell.frame))[_shell setFrame:frame display:YES];
-        if(!_shell.visible && NSApp.active)[_shell orderFront:nil];
+        BOOL moved=!NSEqualRects(frame,_shell.frame);
+        BOOL mappedNow=!_shell.visible && NSApp.active;
+        if(moved)[_shell setFrame:frame display:YES];
+        if(mappedNow)[_shell orderFront:nil];
+        if((moved || mappedNow) && !passThrough && NSApp.active){
+            hasLastMove=NO;
+            NSPoint screenPt=NSEvent.mouseLocation;
+            if([Surface topmostSurfaceAtScreenPoint:screenPt]==self){
+                NSPoint winPt=[_shell convertPointFromScreen:screenPt];
+                [self emitMoveAtPoint:[self bufferPoint:winPt]];
+            }
+        }
         return;
     }
     BOOL pt=[d[@"pass_through"] boolValue];
@@ -900,6 +978,7 @@ static unsigned modifierBits(NSUInteger flags,unsigned edge,unsigned previous) {
     }
 }
 - (void)invalidate {
+    if(lastPointerKey==_key)lastPointerKey=0;
     @synchronized(self) {
         invalidated=YES;
         hasPending=NO;
@@ -1646,12 +1725,24 @@ static BOOL fastSameMetaExtractSeq(NSData *prev, NSData *curr, long long *outSeq
     [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
 }
 - (void)applicationDidBecomeActive:(NSNotification *)note {
+    if(!sessionWindows){
+        BOOL anyFull=NO;
+        for(Surface *v in windows.allValues)
+            if(v.shell && (v.shell.styleMask & NSWindowStyleMaskFullScreen)){anyFull=YES;break;}
+        if(!anyFull){
+            if(NSApp.presentationOptions!=NSApplicationPresentationDefault)
+                NSApp.presentationOptions=NSApplicationPresentationDefault;
+            if(![NSMenu menuBarVisible])[NSMenu setMenuBarVisible:YES];
+        }
+        [NSApp.mainMenu update];
+    }
     // Key-window and application notifications may be delivered in either
     // order. Reconcile a stationary cursor when the key window never changed.
     for(Surface *v in windows.allValues)
         if(v.shell.isKeyWindow && !v.popup)[v windowDidBecomeKey:note];
 }
 - (void)applicationDidResignActive:(NSNotification *)note {
+    lastPointerKey=0;
     [self releasePointer];
     resignCopy(0);
     for(NSNumber *k in [[windows.allKeys sortedArrayUsingSelector:@selector(compare:)] reverseObjectEnumerator]){
