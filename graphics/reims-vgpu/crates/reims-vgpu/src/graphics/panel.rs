@@ -180,6 +180,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             Ok((dup_fd, allocation_size, offset, serial))
         })
     }
+
+    /// Whether a `SURFACE_DOWNLOAD` of `block` is already complete with nothing
+    /// to copy or wait for (`GraphicsControl::downloaded_at_doorbell`), allowing
+    /// the host to complete `surface_lock` without posting onto ring 0.
+    pub fn surface_downloaded(&self, block: u64) -> bool {
+        entry::run(|_| {
+            self.ending
+                .upgrade()
+                .is_some_and(|control| control.downloaded_at_doorbell(block))
+        })
+    }
 }
 
 fn issue<P: Platform>(
