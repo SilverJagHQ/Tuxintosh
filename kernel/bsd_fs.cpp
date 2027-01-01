@@ -739,9 +739,15 @@ static int copy_mac_attributes(const char* src, const char* dst) {
 int32_t tracking_mount(const char* file) {
   char guest[path::kMax];
   if (!path::to_guest(file, guest)) return 0;
-  // A rename from a staging directory still lives on the same backing Data tree.
+  // A rename from a staging directory or a firmlinked Data tree (/Users,
+  // /Applications, /Library, /private, /opt) still lives on the same backing
+  // Data volume as /System/Volumes/Data (e.g. /System/Volumes/Data/.Trashes).
   const int32_t dev = mount_dev(guest);
-  return folded_id(dev) ? tuxintosh::macdata::kRoot : dev;
+  if (folded_id(dev)) return tuxintosh::macdata::kData;
+  if (dev == tuxintosh::macdata::kRoot && tuxintosh::macdata::joined(guest) &&
+      !path::in_share(file))
+    return tuxintosh::macdata::kData;
+  return dev;
 }
 
 // The caller holds the inode stripe. Older Data trees may already have
