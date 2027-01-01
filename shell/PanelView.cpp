@@ -507,7 +507,10 @@ QRectF PanelView::pictureRect() const {
 // and the cursor in the panel image.
 void PanelView::watchCursor() {
   const QByteArray dir = qgetenv("TUX_BRIDGE_DIR");
-  if (!dir.startsWith('/') || qgetenv("TUX_HOST_CURSOR") == "0" ||
+  // Keep native guest cursor rendering and relative pointer capture by default
+  // so interactive cursor shapes, DPI scaling, and native Mac games (pointer lock
+  // and custom cursors) work accurately. Opt in with TUX_HOST_CURSOR=1.
+  if (!dir.startsWith('/') || qgetenv("TUX_HOST_CURSOR") != "1" ||
       qEnvironmentVariableIntValue("TUX_DUAL_DISPLAY") ||
       qEnvironmentVariableIntValue("TUX_RAW_MOUSE") ||
       qEnvironmentVariableIntValue("TUX_ABSOLUTE_MOUSE")) return;
