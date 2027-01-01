@@ -71,7 +71,7 @@ The host keeps the index and Finder metadata in the user's XDG state directory u
 | `TUX_GPU_DEFAULT_PAGES=1` | Let the GPU host use the default Linux page policy for this launch. |
 | `TUXINTOSH_RENDER_NODE` | Choose a DRM render node for the Metal host and Linux app bridge. It must match the selected NVIDIA, AMD or Intel driver. |
 | `TUX_WINDOW_AUDIO=0` | Use the shared playback route for newly launched Linux apps. |
-| `TUX_MIC_SOURCE` | Leave unset to disable microphone forwarding. Set an exact PipeWire Audio/Source node name to restrict forwarding to one input. Set `@DEFAULT_SOURCE@` to follow the Linux default at recording start and list up to 16 individual Linux inputs available at boot. Restart the Mac to refresh the list. A selected named input never switches to another one when unplugged. |
+| `TUX_MIC_SOURCE` | Defaults to `@DEFAULT_SOURCE@`, which follows the Linux default PipeWire input (including runtime default switches) and lists up to 16 individual Linux inputs available at boot. Set an exact PipeWire Audio/Source node name to restrict forwarding to one input, or set `0` / `off` / `none` / `false` (or empty) to disable microphone forwarding. Restart the Mac to refresh the list. A selected named input never switches to another one when unplugged. |
 
 For example, launch without sharing host files using `TUX_LINUX_FILES=0 ./scripts/tuxintosh-launch`. Changing an environment variable requires a new launch.
 
