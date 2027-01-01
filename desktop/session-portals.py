@@ -310,18 +310,20 @@ class SessionPortals:
         if not self.shared_login:
             self._release_private_xdph()
         self._spawn(NOTIF)
-        self._spawn(GTK)
-        pending=[GTK]
-        try:
-            self._spawn(XDPH)
-            pending.append(XDPH)
-        except FileNotFoundError:
-            pass
-        pending.append(FRONT)
+        self.missing=[]
+        for name in (XDPH,GTK):
+            try:
+                self._spawn(name)
+            except OSError as exc:
+                # ScreenCast is optional: a missing xdg-desktop-portal-hyprland
+                # must not prevent file dialogs and notifications on the login
+                # display. Remember the real path for diagnostics.
+                self.missing.append((BINS[name],exc))
         self.active=True
         self.ready=False
-        self.pending=pending
-        self.reason='waiting for portal ownership'
+        self.pending=[name for name in (GTK,XDPH) if name in self.children]+[FRONT]
+        self.reason=('optional portal backend unavailable: '+self.missing[0][0]
+                     if self.missing else 'waiting for portal ownership')
         self.until=time.monotonic()+5.
         self.next_check=0.
 
@@ -341,7 +343,8 @@ class SessionPortals:
             return True
         except (OSError,ValueError,subprocess.SubprocessError,RuntimeError) as exc:
             self.close()
-            self.reason='startup failed: '+type(exc).__name__
+            detail=str(exc)
+            self.reason='startup failed: '+type(exc).__name__+(' ('+detail+')' if detail else '')
             return False
 
     def _clear_probe(self):
@@ -360,8 +363,11 @@ class SessionPortals:
                 self._start_backends(None)
                 return
             except OSError:pass
-        # Even without an optional capture backend, use our chooser registry.
-        if FRONT not in self.children and GTK in self.children and self.children[GTK].poll() is None:
+        # Even without an optional chooser or capture backend, keep the frontend
+        # alive so OpenURI, notifications and portal clients still work.
+        if FRONT in self.children and self.children[FRONT].poll() is not None:
+            stop(self.children.pop(FRONT))
+        if FRONT not in self.children:
             try:
                 self._spawn(FRONT)
                 self.pending=[FRONT]
@@ -370,7 +376,7 @@ class SessionPortals:
                 return
             except OSError:pass
         # Private activation already points to the auxiliary display. Don't
-        # hold app requests indefinitely if an optional backend is missing.
+        # hold app requests indefinitely if the frontend itself is unavailable.
         self.ready=True
         self.reason='private portal activation fallback'
 
@@ -391,6 +397,10 @@ class SessionPortals:
             return
         try:
             name=self.pending[0]
+            if name not in self.children and name==FRONT:
+                self._spawn(FRONT)
+                self.until=now+5.
+                self.next_check=0.
             child=self.children[name]
             if child.poll() is not None or now>=self.until:
                 self._fallback()
