@@ -166,7 +166,7 @@ class TestSystemControlsParsers(unittest.TestCase):
                  patch.object(G["shutil"], "which",
                               side_effect=lambda name: "/usr/bin/" + name
                               if name in ("hyprctl", "hyprsunset") else None), \
-                 patch.dict(G, read_backlight=lambda: None), \
+                 patch.dict(G, read_backlight=lambda *a, **kw: None), \
                  patch.dict(G, _apply_hyprsunset_gamma=lambda pct, gui_env=None: True):
                 controls = CONTROLS["SystemControls"](lambda: None, gui_env=gui)
                 self.assertTrue(controls._refresh_brightness())
@@ -283,7 +283,6 @@ class TestSessionHotkeys(unittest.TestCase):
             binary.mkdir()
             (binary / "sh").symlink_to("/bin/sh")
             log = Path(tmp) / "editor.log"
-            (binary / "sh").symlink_to("/bin/sh")
             for name in ("antigravity", "code", "codium", "zed", "xdg-open", "fake-editor"):
                 tool = binary / name
                 tool.write_text(f'#!/bin/sh\necho {name} "$@" >> "$EDITOR_LOG"\n')

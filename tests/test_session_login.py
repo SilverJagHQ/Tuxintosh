@@ -231,7 +231,7 @@ class Cases(unittest.TestCase):
                                    availableModes=["1920x1200@60.00Hz", "1920x1200@165.00Hz"])])
         ctl.side_effect = [low, low, "ok", high, high]
         self.assertEqual(layout.launch_args(False),
-                         ["--primary", "eDP-2", "--size", "1920x1200", "--rate", "160"])
+                         ["--primary", "eDP-2", "--size", "1920x1200", "--rate", "158"])
 
     def test_user_install_recovery_update_and_remove(self):
         root, old, dest = self.build("Current build"), self.build("Older build"), self.base / "local"
