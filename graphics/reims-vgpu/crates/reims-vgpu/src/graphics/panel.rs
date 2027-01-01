@@ -182,13 +182,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// Whether a `SURFACE_DOWNLOAD` of `block` is already complete with nothing
-    /// to copy or wait for (`GraphicsControl::downloaded_at_doorbell`), allowing
+    /// to copy or wait for (`GraphicsControl::host_surface_downloaded`), allowing
     /// the host to complete `surface_lock` without posting onto ring 0.
     pub fn surface_downloaded(&self, block: u64) -> bool {
         entry::run(|_| {
             self.ending
                 .upgrade()
-                .is_some_and(|control| control.downloaded_at_doorbell(block))
+                .is_some_and(|control| control.host_surface_downloaded(block))
         })
     }
 }

@@ -12210,6 +12210,34 @@ impl<P: Platform> Caches<P> {
         done
     }
 
+    /// Host-thread counterpart of [`Self::try_downloaded`]: acquires `state`
+    /// without failing on brief contention from 3D command-buffer traffic, and
+    /// waits up to `timeout` on `moved` if an in-flight writer is finishing its
+    /// retirement right after `CB_COMPLETE` so in-place `udmabuf` scanout
+    /// surfaces do not spuriously fall back to ring-0 `SURFACE_DOWNLOAD`.
+    pub(crate) fn host_surface_downloaded(&self, block: u64, timeout: std::time::Duration) -> bool {
+        let mut state = self.state.lock();
+        if state.pending(block, true) > 0 || state.deferring(block) {
+            let needs_copy = state.by_block.get(&block).is_some_and(|c| c.holds_write());
+            if !needs_copy {
+                let _ = self.moved.wait_while_for(
+                    &mut state,
+                    |s| {
+                        (s.pending(block, true) > 0 || s.deferring(block))
+                            && !s.by_block.get(&block).is_some_and(|c| c.holds_write())
+                    },
+                    timeout,
+                );
+            }
+        }
+        let done = state.downloaded_now(block);
+        drop(state);
+        if done {
+            self.moved.notify_all();
+        }
+        done
+    }
+
     /// The block at `block` went, its `BLOCK_RELEASE` ([`SurfaceCaches::released`]), after every
     /// command buffer begun and not finished that may write its cache, waiting for none
     /// ([`Self::after_writers`]), `ran` as it is carried out then: `done` once the pages hold the
