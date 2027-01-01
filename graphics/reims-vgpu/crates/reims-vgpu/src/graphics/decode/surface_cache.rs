@@ -3228,6 +3228,10 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     tell: bool,
     /// What a fill tells as it finishes, the [`Caches`]' own.
     on_fill_done: Arc<OnceLock<FillHook>>,
+    /// Platform shared-event listener for retiring `pages_hold_all()` writes
+    /// asynchronously when GPU writers finish, without submitting empty ring-0
+    /// Vulkan command buffers onto the shared transfer/graphics queue.
+    event_listener: Option<P::SharedEventListener>,
     /// The bytes deferred blocks' caches may hold at once (the device's `DEFERRED_BUDGET`), and the
     /// bytes they hold.
     deferred_budget: u64,
@@ -3721,6 +3725,7 @@ impl<P: Platform> SurfaceCaches<P> {
             signal_with: None,
             tell: false,
             on_fill_done,
+            event_listener: None,
             deferred_budget: 0,
             deferred_bytes: 0,
             cache_budget: None,
@@ -7866,6 +7871,104 @@ impl<P: Platform> SurfaceCaches<P> {
         true
     }
 
+    /// Retires a `pages_hold_all()` cache (both `SURFACE_DOWNLOAD` and
+    /// `BLOCK_RELEASE`) without allocating or submitting an empty Vulkan
+    /// command buffer onto `transfer.queue`. When any GPU writer in
+    /// `cache.users` is still running, attaches `SharedEvent::notify_listener`
+    /// notifications so `answers.done()` fires as soon as the writer's own
+    /// submission finishes instead of queuing behind active 3D frames.
+    fn retire_pages_hold_all_async(
+        &mut self,
+        block: u64,
+        answers: &CopyAnswers,
+        trace: Option<&CopyTrace>,
+    ) -> bool {
+        if self.signal_with.is_some() || self.pending(block, true) > 0 || self.deferring(block) {
+            return false;
+        }
+        let Some(cache) = self.by_block.get(&block) else {
+            return false;
+        };
+        if !cache.holds_write() || !cache.pages_hold_all() {
+            return false;
+        }
+        let mut landings: Vec<Arc<Landing>> = Vec::new();
+        if let Some(out) = cache.out.as_ref().filter(|out| !out.landing.landed()) {
+            landings.push(Arc::clone(&out.landing));
+        }
+        if let Some(copy) = cache
+            .read_back
+            .copy
+            .as_ref()
+            .filter(|copy| !copy.landing.landed())
+        {
+            landings.push(Arc::clone(&copy.landing));
+        }
+        let waiters: Vec<(P::SharedEvent, u64)> = cache
+            .users
+            .iter()
+            .filter_map(|(queue, &value)| {
+                let (event, _) = self.ends.get(queue)?;
+                (event.signaled_value() < value).then(|| (event.clone_ref(), value))
+            })
+            .collect();
+        if !waiters.is_empty() && self.event_listener.is_none() {
+            return false;
+        }
+        let listener = self.event_listener.as_ref().map(|l| l.clone_ref());
+        let first_waiter = waiters.first().map(|(e, v)| (e.clone_ref(), *v));
+        let gpu_done = (!waiters.is_empty()).then(Landing::new);
+        if let Some(cache) = self.by_block.get_mut(&block) {
+            if waiters.is_empty() {
+                cache.users.clear();
+            }
+            cache.written = false;
+            cache.shapes.in_place_took_pages();
+            if let Some(home) = cache.wide.as_mut().filter(|home| home.pages) {
+                home.stale = false;
+            }
+            cache.read_back.writes = 0;
+            cache.read_back.unread = false;
+            if let (Some(done), Some((own, value))) = (&gpu_done, first_waiter) {
+                cache.out = Some(OutCopy {
+                    value,
+                    landing: Arc::clone(done),
+                    own: Some(own),
+                    downloaded: Vec::new(),
+                });
+            }
+        }
+        self.counts.clean += 1;
+        if let Some(trace) = trace {
+            trace.behind(&landings);
+        }
+        let Some(gpu_done) = gpu_done else {
+            after_landings(landings, answers.clone());
+            return true;
+        };
+        let listener = listener.expect("checked event_listener is Some");
+        let remaining = Arc::new(std::sync::atomic::AtomicUsize::new(waiters.len()));
+        for (event, value) in waiters {
+            let done_ref = Arc::clone(&gpu_done);
+            let rem_ref = Arc::clone(&remaining);
+            let notify = event.notify_listener(
+                &listener,
+                value,
+                Box::new(move || {
+                    if rem_ref.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        done_ref.land();
+                    }
+                }),
+            );
+            if notify.is_err() && remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                gpu_done.land();
+            }
+        }
+        landings.push(gpu_done);
+        after_landings(landings, answers.clone());
+        true
+    }
+
     /// Collects any unsignaled GPU writer `(SharedEvent, value)` pairs for a
     /// `pages_hold_all` cache so the host scanout thread can wait without
     /// submitting an empty ring-0 Vulkan command buffer.
@@ -7978,9 +8081,7 @@ impl<P: Platform> SurfaceCaches<P> {
                  pages are not named; nothing is copied"
             );
         }
-        if self.signal_with.is_none() && self.retire_pages_hold_all(block) {
-            self.counts.clean += 1;
-            answers.done();
+        if self.retire_pages_hold_all_async(block, &answers, trace) {
             return Ok(());
         }
         self.write_back(device, block, answers, trace)
@@ -8047,8 +8148,10 @@ impl<P: Platform> SurfaceCaches<P> {
             if flagged {
                 self.counts.retaken += 1;
             }
-            self.write_back(device, block, answers, trace)?;
-            self.release_copy = self.out_copy(block);
+            if !self.retire_pages_hold_all_async(block, &answers, trace) {
+                self.write_back(device, block, answers, trace)?;
+                self.release_copy = self.out_copy(block);
+            }
         }
         let gone = self.by_block.remove(&block);
         self.owed.remove(&block);
@@ -10236,6 +10339,10 @@ impl<P: Platform> Caches<P> {
             #[cfg(windows)]
             drawn_spares: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn set_listener(&self, listener: P::SharedEventListener) {
+        self.lock().event_listener = Some(listener);
     }
 
     /// Takes the per-shape form from now on ([`shapes`]), each shape's image made by `maker`,
