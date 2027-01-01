@@ -1279,21 +1279,54 @@ class SystemControls:
         if cmd is None:
             return
 
+        def _persist_mic_muted(muted):
+            base = Path(os.environ.get("XDG_STATE_HOME", "") or (Path.home() / ".local/state"))
+            if not base.is_absolute():
+                base = Path.home() / ".local/state"
+            path = base / "tuxintosh-session" / "device-state.json"
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                state = raw if isinstance(raw, dict) else {}
+            except (OSError, ValueError):
+                state = {}
+            state["mic_muted"] = bool(muted)
+            try:
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                tmp = path.with_name(f".device-state-{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, path)
+            except OSError:
+                pass
+
         def worker():
+            clicked_item = msg.get("item") if action == "click" else None
             try:
                 subprocess.run(
                     cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     timeout=3,
                 )
-                if action == "click" and isinstance(msg.get("item"), int) and 3200 <= msg["item"] < 3200 + len(VOLUME_PRESETS):
+                if isinstance(clicked_item, int) and 3200 <= clicked_item < 3200 + len(VOLUME_PRESETS):
                     subprocess.run(
                         [self._wpctl, "set-mute", "@DEFAULT_AUDIO_SINK@", "0"],
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         timeout=3,
                     )
+                elif isinstance(clicked_item, int) and 3300 <= clicked_item < 3312:
+                    subprocess.run(
+                        [self._wpctl, "set-mute", "@DEFAULT_AUDIO_SOURCE@", "0"],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=3,
+                    )
+                    _persist_mic_muted(False)
             except (OSError, subprocess.SubprocessError):
                 pass
             if self._refresh_audio():
+                if clicked_item == 3007:
+                    with self._lock:
+                        cur_in = next((s for s in self._sources if s["default"]), self._sources[0] if self._sources else None)
+                    if cur_in is not None:
+                        _persist_mic_muted(bool(cur_in["muted"]))
                 self._notify_change()
 
         self._run_bg(worker)
