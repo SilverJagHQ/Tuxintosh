@@ -24,15 +24,30 @@ import (
 )
 
 func ensureMacUserTrash(root string) {
-	trash := filepath.Join(root, "Users/darwin/.Trash")
-	if err := os.MkdirAll(trash, 0o700); err != nil {
-		return
-	}
-	_ = os.Chmod(trash, 0o700)
 	var owner [8]byte
 	binary.LittleEndian.PutUint32(owner[0:4], 501)
 	binary.LittleEndian.PutUint32(owner[4:8], 20)
-	_ = unix.Setxattr(trash, "user.idroid.owner", owner[:], 0)
+
+	trash := filepath.Join(root, "Users/darwin/.Trash")
+	if err := os.MkdirAll(trash, 0o700); err == nil {
+		_ = os.Chmod(trash, 0o700)
+		_ = unix.Setxattr(trash, "user.idroid.owner", owner[:], 0)
+	}
+
+	// DesktopServicesPriv (Finder and /usr/bin/trash) places trashed items from
+	// APFS-firmlinked Data trees into /System/Volumes/Data/.Trashes/<uid>.
+	dataTrashes := filepath.Join(root, "System/Volumes/Data/.Trashes")
+	if err := os.MkdirAll(dataTrashes, 0o711); err == nil {
+		_ = os.Chmod(dataTrashes, 0o711|os.ModeSticky)
+		var mode [2]byte
+		binary.LittleEndian.PutUint16(mode[:], 0o1333)
+		_ = unix.Setxattr(dataTrashes, "user.idroid.mode", mode[:], 0)
+		userDataTrash := filepath.Join(dataTrashes, "501")
+		if err := os.MkdirAll(userDataTrash, 0o700); err == nil {
+			_ = os.Chmod(userDataTrash, 0o700)
+			_ = unix.Setxattr(userDataTrash, "user.idroid.owner", owner[:], 0)
+		}
+	}
 }
 
 func isMacTree(dt *dtNode) bool {
@@ -1403,6 +1418,18 @@ func prepareMacOSData(root string) error {
 		passwdBytes = append(passwdBytes, []byte("darwin:*:501:20:Darwin:/Users/darwin:/bin/zsh\n")...)
 		if err := os.WriteFile(passwdPath, passwdBytes, 0o644); err != nil {
 			return err
+		}
+	}
+	masterPasswdPath := filepath.Join(root, "private/etc/master.passwd")
+	if masterBytes, err := os.ReadFile(masterPasswdPath); err == nil {
+		if !strings.Contains(string(masterBytes), "\ndarwin:") && !strings.HasPrefix(string(masterBytes), "darwin:") {
+			if len(masterBytes) > 0 && masterBytes[len(masterBytes)-1] != '\n' {
+				masterBytes = append(masterBytes, '\n')
+			}
+			masterBytes = append(masterBytes, []byte("darwin:*:501:20::0:0:Darwin:/Users/darwin:/bin/zsh\n")...)
+			if err := os.WriteFile(masterPasswdPath, masterBytes, 0o600); err != nil {
+				return err
+			}
 		}
 	}
 
