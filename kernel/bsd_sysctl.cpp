@@ -119,9 +119,6 @@ const Entry kEntries[] = {
     // securityd, runningboardd and its clients busy each time. In a virtual machine it stays, idle.
     {"kern.hv_vmm_present", {0}, [] { return i32(identity::ios() && strcmp(g_exe_path, "/usr/sbin/bluetoothd") == 0); }},
     {"kern.willshutdown", {0}, will_shutdown_value},  // Tuxintosh
-    // DesktopServicesPriv (InitializeROSP / Finder Trash / /usr/bin/trash) checks
-    // this to treat / and /System/Volumes/Data as a single firmlinked ROSP volume pair.
-    {"vfs.generic.apfs.rosp", {0}, [] { return i32(d::g_macos_ssv ? 1 : 0); }},  // Tuxintosh
     {"kern.development", {0}, [] { return i32(0); }},
     {"kern.num_tasks", {0}, [] { return i32(4096); }},
     {"kern.num_threads", {0}, [] { return i32(20480); }},
