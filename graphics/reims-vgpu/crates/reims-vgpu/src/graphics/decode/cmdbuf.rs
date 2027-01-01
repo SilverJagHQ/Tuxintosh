@@ -1518,7 +1518,7 @@ impl<P: Platform> Decoders<P> {
         !shared.unsettled.has(block)
             && shared
                 .surface_caches
-                .host_surface_downloaded(block, std::time::Duration::from_millis(2))
+                .host_surface_downloaded(block, std::time::Duration::from_millis(8))
     }
 
     /// Tests: [`Self::answer_at_doorbell`], telling no one of a `SCHEDULED_WANTED`.
