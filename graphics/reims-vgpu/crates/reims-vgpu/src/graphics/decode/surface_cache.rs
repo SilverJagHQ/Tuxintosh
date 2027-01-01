@@ -7832,10 +7832,52 @@ impl<P: Platform> SurfaceCaches<P> {
         Ok(self.last_fill(block))
     }
 
+    /// Collects unsignaled `(SharedEvent, value)` pairs for a `pages_hold_all`
+    /// cache. When `writers_only` is true (for `SURFACE_DOWNLOAD` / host
+    /// scanout reads), checks `cache.ended` writer marks (`writes == true`) so
+    /// read-only GPU users (e.g. WindowServer sampling a previous frame) never
+    /// stall CPU readback; falls back to `cache.users` for queues without
+    /// `ended` marks (e.g. video ops). When `writers_only` is false (for
+    /// `BLOCK_RELEASE`), includes every user so backing pages are not freed
+    /// while any reader or writer is still running.
+    fn unsignaled_for_pages_hold_all(
+        &self,
+        block: u64,
+        writers_only: bool,
+    ) -> Vec<(P::SharedEvent, u64)> {
+        let Some(cache) = self.by_block.get(&block) else {
+            return Vec::new();
+        };
+        if !cache.holds_write() || !cache.pages_hold_all() {
+            return Vec::new();
+        }
+        cache
+            .users
+            .iter()
+            .filter_map(|(queue, &value)| {
+                let (event, _) = self.ends.get(queue)?;
+                let signaled = event.signaled_value();
+                if signaled >= value {
+                    return None;
+                }
+                let target = if writers_only {
+                    match cache.ended.get(queue) {
+                        Some(ends) => ends.of(true, u64::MAX),
+                        None => value,
+                    }
+                } else {
+                    value
+                };
+                (target > 0 && signaled < target).then(|| (event.clone_ref(), target))
+            })
+            .collect()
+    }
+
     /// Retires an in-place write whose pages already hold every byte of the cache
     /// (`pages_hold_all`), provided no command buffer is pending/deferred, all
-    /// prior GPU writers in `cache.users` have signaled on the GPU, and any
-    /// previous out/read-back copy has landed. Returns `true` if retired.
+    /// prior GPU writers have signaled on the GPU, and any previous out/read-back
+    /// copy has landed. Preserves any still-unsignaled read-only entries in
+    /// `cache.users` so a subsequent `BLOCK_RELEASE` still waits for them.
     fn retire_pages_hold_all(&mut self, block: u64) -> bool {
         if self.pending(block, true) > 0 || self.deferring(block) {
             return false;
@@ -7852,14 +7894,14 @@ impl<P: Platform> SurfaceCaches<P> {
         {
             return false;
         }
-        let all_signaled = cache.users.iter().all(|(queue, &value)| {
-            (self.ends.get(queue)).is_none_or(|(event, _)| event.signaled_value() >= value)
-        });
-        if !all_signaled {
+        if !self.unsignaled_for_pages_hold_all(block, true).is_empty() {
             return false;
         }
+        let ends = &self.ends;
         if let Some(cache) = self.by_block.get_mut(&block) {
-            cache.users.clear();
+            cache.users.retain(|queue, &mut value| {
+                (ends.get(queue)).is_some_and(|(event, _)| event.signaled_value() < value)
+            });
             cache.written = false;
             cache.shapes.in_place_took_pages();
             if let Some(home) = cache.wide.as_mut().filter(|home| home.pages) {
@@ -7873,13 +7915,14 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Retires a `pages_hold_all()` cache (both `SURFACE_DOWNLOAD` and
     /// `BLOCK_RELEASE`) without allocating or submitting an empty Vulkan
-    /// command buffer onto `transfer.queue`. When any GPU writer in
-    /// `cache.users` is still running, attaches `SharedEvent::notify_listener`
-    /// notifications so `answers.done()` fires as soon as the writer's own
-    /// submission finishes instead of queuing behind active 3D frames.
+    /// command buffer onto `transfer.queue`. When any required GPU user is
+    /// still running, attaches `SharedEvent::notify_listener` notifications so
+    /// `answers.done()` fires as soon as that submission finishes instead of
+    /// queuing behind active 3D frames.
     fn retire_pages_hold_all_async(
         &mut self,
         block: u64,
+        writers_only: bool,
         answers: &CopyAnswers,
         trace: Option<&CopyTrace>,
     ) -> bool {
@@ -7904,23 +7947,23 @@ impl<P: Platform> SurfaceCaches<P> {
         {
             landings.push(Arc::clone(&copy.landing));
         }
-        let waiters: Vec<(P::SharedEvent, u64)> = cache
-            .users
-            .iter()
-            .filter_map(|(queue, &value)| {
-                let (event, _) = self.ends.get(queue)?;
-                (event.signaled_value() < value).then(|| (event.clone_ref(), value))
-            })
-            .collect();
+        let waiters = self.unsignaled_for_pages_hold_all(block, writers_only);
         if !waiters.is_empty() && self.event_listener.is_none() {
             return false;
         }
         let listener = self.event_listener.as_ref().map(|l| l.clone_ref());
         let first_waiter = waiters.first().map(|(e, v)| (e.clone_ref(), *v));
         let gpu_done = (!waiters.is_empty()).then(Landing::new);
+        let ends = &self.ends;
         if let Some(cache) = self.by_block.get_mut(&block) {
             if waiters.is_empty() {
-                cache.users.clear();
+                if writers_only {
+                    cache.users.retain(|queue, &mut value| {
+                        (ends.get(queue)).is_some_and(|(event, _)| event.signaled_value() < value)
+                    });
+                } else {
+                    cache.users.clear();
+                }
             }
             cache.written = false;
             cache.shapes.in_place_took_pages();
@@ -7973,20 +8016,7 @@ impl<P: Platform> SurfaceCaches<P> {
     /// `pages_hold_all` cache so the host scanout thread can wait without
     /// submitting an empty ring-0 Vulkan command buffer.
     fn unsignaled_users_for_pages_hold_all(&self, block: u64) -> Vec<(P::SharedEvent, u64)> {
-        let Some(cache) = self.by_block.get(&block) else {
-            return Vec::new();
-        };
-        if !cache.holds_write() || !cache.pages_hold_all() {
-            return Vec::new();
-        }
-        cache
-            .users
-            .iter()
-            .filter_map(|(queue, &value)| {
-                let (event, _) = self.ends.get(queue)?;
-                (event.signaled_value() < value).then(|| (event.clone_ref(), value))
-            })
-            .collect()
+        self.unsignaled_for_pages_hold_all(block, true)
     }
 
     /// Whether a `SURFACE_DOWNLOAD` of the block at `block` asked now is carried out at once with
@@ -8081,7 +8111,7 @@ impl<P: Platform> SurfaceCaches<P> {
                  pages are not named; nothing is copied"
             );
         }
-        if self.retire_pages_hold_all_async(block, &answers, trace) {
+        if self.retire_pages_hold_all_async(block, true, &answers, trace) {
             return Ok(());
         }
         self.write_back(device, block, answers, trace)
@@ -8148,7 +8178,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if flagged {
                 self.counts.retaken += 1;
             }
-            if !self.retire_pages_hold_all_async(block, &answers, trace) {
+            if !self.retire_pages_hold_all_async(block, false, &answers, trace) {
                 self.write_back(device, block, answers, trace)?;
                 self.release_copy = self.out_copy(block);
             }
