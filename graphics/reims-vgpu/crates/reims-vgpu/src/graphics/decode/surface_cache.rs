@@ -7827,6 +7827,65 @@ impl<P: Platform> SurfaceCaches<P> {
         Ok(self.last_fill(block))
     }
 
+    /// Retires an in-place write whose pages already hold every byte of the cache
+    /// (`pages_hold_all`), provided no command buffer is pending/deferred, all
+    /// prior GPU writers in `cache.users` have signaled on the GPU, and any
+    /// previous out/read-back copy has landed. Returns `true` if retired.
+    fn retire_pages_hold_all(&mut self, block: u64) -> bool {
+        if self.pending(block, true) > 0 || self.deferring(block) {
+            return false;
+        }
+        let Some(cache) = self.by_block.get(&block) else {
+            return false;
+        };
+        if !cache.holds_write() || !cache.pages_hold_all() {
+            return false;
+        }
+        if (cache.out.as_ref()).is_some_and(|out| out.landing.try_landed() != Some(true))
+            || (cache.read_back.copy.as_ref())
+                .is_some_and(|copy| copy.landing.try_landed() != Some(true))
+        {
+            return false;
+        }
+        let all_signaled = cache.users.iter().all(|(queue, &value)| {
+            (self.ends.get(queue)).is_none_or(|(event, _)| event.signaled_value() >= value)
+        });
+        if !all_signaled {
+            return false;
+        }
+        if let Some(cache) = self.by_block.get_mut(&block) {
+            cache.users.clear();
+            cache.written = false;
+            cache.shapes.in_place_took_pages();
+            if let Some(home) = cache.wide.as_mut().filter(|home| home.pages) {
+                home.stale = false;
+            }
+            cache.read_back.writes = 0;
+            cache.read_back.unread = false;
+        }
+        true
+    }
+
+    /// Collects any unsignaled GPU writer `(SharedEvent, value)` pairs for a
+    /// `pages_hold_all` cache so the host scanout thread can wait without
+    /// submitting an empty ring-0 Vulkan command buffer.
+    fn unsignaled_users_for_pages_hold_all(&self, block: u64) -> Vec<(P::SharedEvent, u64)> {
+        let Some(cache) = self.by_block.get(&block) else {
+            return Vec::new();
+        };
+        if !cache.holds_write() || !cache.pages_hold_all() {
+            return Vec::new();
+        }
+        cache
+            .users
+            .iter()
+            .filter_map(|(queue, &value)| {
+                let (event, _) = self.ends.get(queue)?;
+                (event.signaled_value() < value).then(|| (event.clone_ref(), value))
+            })
+            .collect()
+    }
+
     /// Whether a `SURFACE_DOWNLOAD` of the block at `block` asked now is carried out at once with
     /// nothing to copy and nothing to wait for ([`Self::download`] after [`Self::after_writers`]):
     /// no command buffer begun and not finished may write its cache, no copy out of it waits for
@@ -7918,6 +7977,11 @@ impl<P: Platform> SurfaceCaches<P> {
                 "the IOSurface block at {block:#x}: a SURFACE_DOWNLOAD of a deferred block whose \
                  pages are not named; nothing is copied"
             );
+        }
+        if self.signal_with.is_none() && self.retire_pages_hold_all(block) {
+            self.counts.clean += 1;
+            answers.done();
+            return Ok(());
         }
         self.write_back(device, block, answers, trace)
     }
@@ -12215,23 +12279,46 @@ impl<P: Platform> Caches<P> {
     /// waits up to `timeout` on `moved` if an in-flight writer is finishing its
     /// retirement right after `CB_COMPLETE` so in-place `udmabuf` scanout
     /// surfaces do not spuriously fall back to ring-0 `SURFACE_DOWNLOAD`.
+    /// When `pages_hold_all()` is true (in-place `udmabuf` writes with no dirty
+    /// shapes), waits for any remaining writer events directly instead of
+    /// submitting an empty ring-0 Vulkan command buffer behind 3D rendering.
     pub(crate) fn host_surface_downloaded(&self, block: u64, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let needs_copy = |s: &SurfaceCaches<P>| {
+            s.by_block
+                .get(&block)
+                .is_some_and(|c| c.holds_write() && !c.pages_hold_all())
+        };
         let mut state = self.state.lock();
-        if state.pending(block, true) > 0 || state.deferring(block) {
-            let needs_copy = state.by_block.get(&block).is_some_and(|c| c.holds_write());
-            if !needs_copy {
+        if (state.pending(block, true) > 0 || state.deferring(block)) && !needs_copy(&state) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if !remaining.is_zero() {
                 let _ = self.moved.wait_while_for(
                     &mut state,
-                    |s| {
-                        (s.pending(block, true) > 0 || s.deferring(block))
-                            && !s.by_block.get(&block).is_some_and(|c| c.holds_write())
-                    },
-                    timeout,
+                    |s| (s.pending(block, true) > 0 || s.deferring(block)) && !needs_copy(s),
+                    remaining,
                 );
             }
         }
+        if state.pending(block, true) == 0 && !state.deferring(block) {
+            let waiters = state.unsignaled_users_for_pages_hold_all(block);
+            if !waiters.is_empty() {
+                drop(state);
+                for (event, value) in waiters {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    let ms = u64::try_from(remaining.as_millis()).unwrap_or(0).max(1);
+                    if !event.wait_until_signaled_value(value, ms) {
+                        break;
+                    }
+                }
+                state = self.state.lock();
+            }
+        }
+        let retired = state.retire_pages_hold_all(block);
+        let gone = if retired { state.sweep_gone() } else { Vec::new() };
         let done = state.downloaded_now(block);
         drop(state);
+        drop(gone);
         if done {
             self.moved.notify_all();
         }
