@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
+#include <QStringList>
 
 // Each dedicated Vulkan allocation has one GL pixel unpack buffer. The
 // producer has already finished writing by the time the packet arrives.
@@ -26,6 +27,7 @@ class PanelImports {
 
   bool initialize(QOpenGLContext* ctx) {
     auto* gl = ctx->extraFunctions();
+    while (gl->glGetError() != GL_NO_ERROR) {}
     // Match the GL driver vendor to the launcher's selected Vulkan GPU and
     // require a single device UUID before importing opaque memory fds. Any
     // import or storage error falls back cleanly to the CPU shared-memory path.
@@ -45,6 +47,13 @@ class PanelImports {
                  QDir("/proc/driver/nvidia/gpus").entryList(QDir::Dirs | QDir::NoDotAndDotDot).size() == 1;
     }
     if (!vendorOk) return false;
+    if (glVendor.startsWith("Intel")) {
+      const int nodes = QDir("/dev/dri").entryList(QStringList() << QStringLiteral("renderD*"),
+                                                  QDir::Files | QDir::System).size();
+      if (nodes > 1 && (qgetenv("TUXINTOSH_RENDER_NODE").isEmpty() ||
+                        qgetenv("DRI_PRIME").isEmpty()))
+        return false;
+    }
     gl->glGetIntegerv(GL_NUM_DEVICE_UUIDS_EXT, &count);
     if (count != 1 || gl->glGetError() != GL_NO_ERROR) return false;
     create_ = reinterpret_cast<decltype(create_)>(ctx->getProcAddress("glCreateMemoryObjectsEXT"));
@@ -123,6 +132,7 @@ class PanelImports {
     if ((!create_ || !destroy_ || !parameter_ || !import_ || !storage_) && !initialize(ctx))
       return false;
     auto* gl = ctx->extraFunctions();
+    while (gl->glGetError() != GL_NO_ERROR) {}
     poll(gl);
     auto& page = pages_[frame->info.slot / 2];
     if (page.fence || frame->owner->gpuDisabled || gl->glGetError() != GL_NO_ERROR) return false;
