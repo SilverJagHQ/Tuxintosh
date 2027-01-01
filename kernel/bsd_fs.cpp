@@ -1051,12 +1051,14 @@ Sys pack_getattrlist(const char* host_path, const char* guest_path, const uint32
     }
   }
   auto ts = [&](const struct timespec& t) { int64_t v[2] = {t.tv_sec, t.tv_nsec}; o.put(v, 16); };
+  const bool real_dev = (options & 0x200u /*FSOPT_RETURN_REALDEV*/) != 0;
+  const int32_t dev_fsid = real_dev ? mnt.fsid : shown.fsid;
   for (int b = 0; b < 31; ++b) {
     if (!(rc & (1u << b))) continue;
     switch (1u << b) {
       case 0x1: o.ref(name, static_cast<uint32_t>(strlen(name) + 1)); break;
-      case 0x2: o.put32(static_cast<uint32_t>(shown.fsid)); break;  // DEVID: the fsid's first word
-      case 0x4: { int32_t f[2] = {shown.fsid, mnt.fsid == path::kLinuxFsid ? 0x67 : hfs_image ? 0x13 : 0x1a}; o.put(f, 8); break; }
+      case 0x2: o.put32(static_cast<uint32_t>(dev_fsid)); break;  // DEVID: the fsid's first word
+      case 0x4: { int32_t f[2] = {dev_fsid, mnt.fsid == path::kLinuxFsid ? 0x67 : hfs_image ? 0x13 : 0x1a}; o.put(f, 8); break; }
       case 0x8: o.put32(vnode_type(st.st_mode)); break;
       case 0x10: o.put32(29 /*VT_APFS*/); break;
       case 0x20: case 0x40: o.put64(object); break;
@@ -2708,7 +2710,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // Tuxintosh: use the same directory and extended-field layout on retry.
       if ((e = path::resolve(dir_guest, true, dir_host))) { *out = Sys::fail(e); return true; }
       constexpr uint64_t kReportFull = 0x4;
-      constexpr uint64_t kBulkFlags = 0x8 | 0x20;  // sys/attr.h: PACK_INVAL_ATTRS, ATTR_CMN_EXTENDED
+      constexpr uint64_t kBulkFlags = 0x8 | 0x20 | 0x200;  // sys/attr.h: PACK_INVAL_ATTRS, ATTR_CMN_EXTENDED, RETURN_REALDEV
       const uint64_t flags = kFsoptNoFollow | kReportFull | (a[4] & kBulkFlags);
       std::vector<uint8_t> large;
       uint64_t used = 0, count = 0;
